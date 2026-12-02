@@ -35,4 +35,8 @@ A refresh writes a normalized content-addressed index and atomically updates the
 - Evidence shows the exact installed version and lockfile location, advisory ID, match basis, index digest and published fixed versions when available. Severity uses an upstream published label when recognized and otherwise stays unknown. A result means the package version matched the reviewed data. Exploitability of a particular deployment remains outside this analysis.
 - The fixture demo retains its synthetic advisory data. No provider data is committed to the DevMind repository. The public dataset remains subject to its upstream attribution and licensing.
 
+## Rehearsal results
+
+On 2026-12-02 the default OSV ZIP request returned HTTP 403 in the local environment. A reviewed checkout of GitHub Advisory Database at revision `d9bc18eacb` produced 3,278 normalized npm entries across 2,143 package names. The index was 362,371 bytes and was accepted by the network-disabled parser after digest validation. A two-version synthetic lockfile smoke against one official advisory produced one match for the affected version and zero for the updated version. A separate smoke parsed 23 files in the public DevMind archive at `424ab6e`. That scan used the full reviewed index and found no matching advisory among its supported resolved dependencies. The report remained partial because of unsupported lockfile entries and unresolved imports. Both rehearsals used local files. The GitHub App installation itself remains unverified.
+
 [OSV ecosystem data](https://google.github.io/osv.dev/data/) · [OSV schema](https://ossf.github.io/osv-schema/) · [GitHub Advisory Database](https://github.com/github/advisory-database)
