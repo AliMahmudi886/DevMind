@@ -9,9 +9,9 @@ const workPattern = /^[0-9a-f]{32}\.json\.work$/;
 const requestPattern = /^[0-9a-f]{32}\.json$/;
 const maxOutput = 3 * 1024 ** 2;
 
-function run(revision) {
+function run(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--max-old-space-size=150", "/app/analyzer/cli.mjs", revision], {
+    const child = spawn(process.execPath, ["--max-old-space-size=150", "/app/analyzer/cli.mjs", ...args], {
       env: {}, stdio: ["ignore", "pipe", "ignore"],
     });
     let bytes = 0;
@@ -41,11 +41,16 @@ async function processRequest(name) {
   let output;
   try {
     if ((await stat(claimed)).size > 512) throw new Error("Invalid request");
-    const { revision } = JSON.parse(await readFile(claimed, "utf8"));
-    if (!["baseline", "remediated"].includes(revision)) throw new Error("Unknown fixture");
-    output = await run(revision);
+    const { revision, sha, repositoryId } = JSON.parse(await readFile(claimed, "utf8"));
+    if (revision === "github") {
+      if (!/^[a-f0-9]{40}$/.test(sha) || !/^[1-9][0-9]{0,18}$/.test(repositoryId)) throw new Error("Invalid snapshot");
+      output = await run([revision, sha, repositoryId, name.slice(0, 32)]);
+    } else {
+      if (!["baseline", "remediated"].includes(revision)) throw new Error("Unknown fixture");
+      output = await run([revision]);
+    }
   } catch {
-    output = JSON.stringify({ error: "The fixture analyzer failed. Try the scan again." });
+    output = JSON.stringify({ error: "The analyzer could not read this source snapshot. It may exceed the sandbox's archive limits." });
   }
   const destination = path.join(spool, "results", name);
   const temporary = destination + "." + randomUUID() + ".tmp";

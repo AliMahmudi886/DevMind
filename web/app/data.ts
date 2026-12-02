@@ -8,7 +8,7 @@ export type Finding = {
   triage: { state: TriageState; reason?: string; occurred_at?: string; actor_id?: string };
 };
 export type Report = {
-  snapshot: string; analyzer: string; compiler: string; advisory: string; status: "complete" | "partial";
+  snapshot: string; sourceDigest?: string | null; analyzer: string; compiler: string; advisory: string; status: "complete" | "partial";
   findings: Finding[];
   coverage: { eligible: number; parsed: number; excluded: number; excludedPaths: string[]; diagnosticsTotal: number };
   diagnostics: { path: string; line: number | null; kind: string; detail: string }[];
@@ -20,11 +20,12 @@ export type Comparison = { available: false; reason: string } | {
   resolved: Delta[]; unverified: Delta[];
 };
 export type Overview = {
-  repository: string; branch: string; mode: "fixture";
+  repository?: string; branch?: string; mode: "fixture" | "github";
+  connection?: "connected" | "disconnected" | "unverified";
   scan: null | {
-    id: string; revision: Revision; status: "queued" | "running" | "complete" | "partial" | "failed" | "canceled";
-    attempts: number; error: string | null; created_at: string; finished_at: string | null; expected_snapshot: string; report: Report | null;
+    id: string; revision: Revision | "github"; status: "queued" | "running" | "complete" | "partial" | "failed" | "canceled";
+    attempts: number; error: string | null; created_at: string; finished_at: string | null; expected_snapshot: string; branch?: string | null; report: Report | null;
   };
-  comparison: Comparison | null;
+  comparison?: Comparison | null;
 };
 export const labels: Record<Revision, string> = { baseline: "Baseline fixture", remediated: "Remediated fixture" };

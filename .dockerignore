@@ -10,3 +10,5 @@
 .env.*
 docs
 .local
+**/*.pem
+**/*.key

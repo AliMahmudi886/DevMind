@@ -3,12 +3,13 @@ import logging
 import time
 from uuid import uuid4
 
-from pydantic import ValidationError
 from sqlalchemy import text
 
+from . import github_binding as gb
 from .db import engine, one, tenant
+from .github_provider import GitHubError
 from .models import Report
-from .settings import MAX_OUTPUT, PROFILE, REPO, SPOOL
+from .settings import MAX_OUTPUT, PROFILE, REPO, SPOOL, WORKSPACE
 
 LOG = logging.getLogger("devmind.worker")
 POLL_SECONDS = 0.25
@@ -29,52 +30,69 @@ def binding_active(conn, job, lock=False):
         WHERE workspace_id = :workspace_id AND name = :repository AND access_epoch = :access_epoch AND active
     """, **job) is not None
 
-def analyze_fixture(job):
-    token = job["fence"].hex
-    pending = SPOOL / "requests" / (token + ".json")
+def analyze_snapshot(job, github=None, repo=None, token=None):
+    key = job["fence"].hex
+    pending = SPOOL / "requests" / (key + ".json")
     temporary = pending.with_suffix(".tmp")
+    archive = pending.with_name(key + ".tar.gz")
+    download = archive.with_suffix(".tmp")
     result = SPOOL / "results" / pending.name
     try:
-        temporary.write_text(json.dumps({"revision": job["revision"]}), encoding="utf-8")
+        request = {"revision": job["revision"]}
+        if github:
+            github.archive(repo["github_full_name"], token, job["expected_snapshot"], download)
+            download.replace(archive)
+            request.update(sha=job["expected_snapshot"], repositoryId=str(repo["github_id"]))
+        temporary.write_text(json.dumps(request), encoding="utf-8")
         temporary.replace(pending)
         deadline = time.monotonic() + WAIT_SECONDS
+        next_binding_check = 0
         while time.monotonic() < deadline:
+            if github and time.monotonic() >= next_binding_check:
+                with tenant(job["workspace_id"]) as conn:
+                    if not binding_active(conn, job):
+                        raise GitHubError("The repository connection was revoked.", revoked=True)
+                next_binding_check = time.monotonic() + 1
             if result.is_file():
                 with result.open("rb") as stream:
                     raw = stream.read(MAX_OUTPUT + 1)
                 if len(raw) > MAX_OUTPUT:
                     raise ValueError("Result exceeded bound")
                 report = Report.model_validate_json(raw)
-                if report.snapshot != job["expected_snapshot"]:
+                if report.snapshot != job["expected_snapshot"] or (github and not report.sourceDigest):
                     raise ValueError("Report does not match the admitted snapshot")
                 return report
             time.sleep(POLL_SECONDS)
         raise TimeoutError("Analyzer did not respond")
     finally:
-        temporary.unlink(missing_ok=True)
-        pending.unlink(missing_ok=True)
-        result.unlink(missing_ok=True)
+        for path in (temporary, pending, result, archive, download):
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                # The isolated parser may still be closing the file on Windows.
+                continue
 
-def finish(job, report=None, canceled=False):
+def finish(job, report=None, canceled=False, *, terminal=False, retry_after=1, error=None):
     with tenant(job["workspace_id"]) as conn:
         allowed = binding_active(conn, job, lock=True)
         status = "canceled" if canceled or not allowed else (
-            report.status if report else "queued" if job["attempts"] < 3 else "failed"
+            report.status if report else "queued" if not terminal and job["attempts"] < 3 else "failed"
         )
         still_owned = one(conn, """
             UPDATE devmind.jobs
             SET status = :status, finished_at = CASE WHEN :status = 'queued' THEN NULL ELSE now() END,
-                lease_until = NULL, fence = NULL, error = :error
+                lease_until = NULL, fence = NULL, error = :error,
+                available_at = now() + (:retry_after * interval '1 second')
             WHERE id = :id AND workspace_id = :workspace_id AND repository = :repository
               AND fence = :fence AND status = 'running' AND lease_until > now()
             RETURNING id
-        """, **job, status=status,
-            error="The fixture analyzer failed. Try the scan again." if status == "failed" else None)
+        """, **job, status=status, retry_after=retry_after,
+            error=(error or "The analyzer could not read this source snapshot.") if status == "failed" else None)
         if still_owned and status in {"complete", "partial"}:
             conn.execute(text("""
                 INSERT INTO devmind.scan_results(workspace_id, repository, job_id, snapshot, report)
                 VALUES (:workspace_id, :repository, :id, :snapshot, CAST(:report AS jsonb))
-            """), {**job, "snapshot": report.snapshot, "report": report.model_dump_json()})
+            """), {**job, "snapshot": report.snapshot, "report": report.model_dump_json(exclude_none=False)})
 
 def clean_spool():
     cutoff = time.time() - 150
@@ -83,32 +101,83 @@ def clean_spool():
             try:
                 if file.is_file() and file.stat().st_mtime < cutoff:
                     file.unlink(missing_ok=True)
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError):
                 continue
 
+def check_access(repo):
+    with gb.provider() as github:
+        _, branch = github.access(repo["github_installation"], repo["github_id"], repo["github_full_name"])
+    with tenant(gb.GITHUB_WORKSPACE) as conn:
+        return gb.refresh(conn, repo, branch)
+
+def reconcile():
+    if not gb.provider_config():
+        return
+    with tenant(gb.GITHUB_WORKSPACE) as conn:
+        repo = gb.binding(conn)
+    if not repo:
+        return
+    try:
+        check_access(repo)
+    except GitHubError as error:
+        if error.revoked:
+            with tenant(gb.GITHUB_WORKSPACE) as conn:
+                gb.revoke(conn, repo)
+        return error.retry_after
+
 def process_job(job):
+    remote = job["revision"] == "github"
+    workspace = gb.GITHUB_WORKSPACE if remote else WORKSPACE
+    profile = gb.GITHUB_PROFILE if remote else PROFILE
     with tenant(job["workspace_id"]) as conn:
         accepted = one(conn, """
             SELECT expected_snapshot FROM devmind.jobs
             WHERE workspace_id = :workspace_id AND id = :id AND profile = :profile AND fence = :fence
-        """, **job, profile=PROFILE)
-        active = job["repository"] == REPO and binding_active(conn, job)
-    if not active or not accepted:
+        """, **job, profile=profile)
+        active = job["workspace_id"] == workspace and binding_active(conn, job)
+        repo = gb.binding(conn) if remote and active else None
+    if not active or not accepted or (remote and (not repo or
+            (repo["name"], repo["access_epoch"]) != (job["repository"], job["access_epoch"]))) or (
+            not remote and job["repository"] != REPO):
         finish(job, canceled=True)
         return
     job = {**job, **accepted}
     try:
-        report = analyze_fixture(job)
-    except (TimeoutError, OSError, ValueError, ValidationError):
-        LOG.warning("Fixture analyzer attempt %d failed", job["attempts"])
+        if remote:
+            with gb.provider() as github:
+                token, branch = github.access(repo["github_installation"], repo["github_id"], repo["github_full_name"])
+                with tenant(workspace) as conn:
+                    refreshed = gb.refresh(conn, repo, branch)
+                if not refreshed:
+                    finish(job, canceled=True)
+                    return
+                report = analyze_snapshot(job, github, repo, token)
+            if not check_access(repo):
+                finish(job, canceled=True)
+                return
+        else:
+            report = analyze_snapshot(job)
+    except GitHubError as error:
+        if error.revoked:
+            with tenant(workspace) as conn:
+                gb.revoke(conn, repo)
+        finish(job, canceled=error.revoked, terminal=not error.transient, retry_after=max(2, error.retry_after),
+               error=str(error))
+    except (TimeoutError, OSError, ValueError):
+        LOG.warning("Analyzer attempt %d failed", job["attempts"])
         finish(job)
     else:
         finish(job, report)
 
 def main():
     logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    reconcile_at = 0
     while True:
         try:
+            if time.monotonic() >= reconcile_at:
+                reconcile_at = time.monotonic() + max(30, reconcile() or 0)
             clean_spool()
             job = claim()
             if job:

@@ -1,0 +1,20 @@
+services:
+  api:
+    environment:
+      DEVMIND_GITHUB_APP_ID: ${DEVMIND_GITHUB_APP_ID:?Set the numeric GitHub App ID}
+      DEVMIND_GITHUB_OWNER_KEY: ${DEVMIND_GITHUB_OWNER_KEY:?Set a high-entropy local owner key}
+      DEVMIND_GITHUB_KEY_FILE: /run/devmind/github-key.pem
+    volumes:
+      - type: bind
+        source: ${DEVMIND_GITHUB_KEY_FILE:?Set the absolute path of the GitHub App PEM outside the repository}
+        target: /run/devmind/github-key.pem
+        read_only: true
+  worker:
+    environment:
+      DEVMIND_GITHUB_APP_ID: ${DEVMIND_GITHUB_APP_ID:?Set the numeric GitHub App ID}
+      DEVMIND_GITHUB_KEY_FILE: /run/devmind/github-key.pem
+    volumes:
+      - type: bind
+        source: ${DEVMIND_GITHUB_KEY_FILE:?Set the absolute path of the GitHub App PEM outside the repository}
+        target: /run/devmind/github-key.pem
+        read_only: true

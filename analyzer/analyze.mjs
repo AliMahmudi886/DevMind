@@ -206,7 +206,7 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
   try { lock = JSON.parse(files.get(file)?.toString() ?? "null"); } catch { /* reported below */ }
   if (lock?.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== "object"
       || Array.isArray(lock.packages) || !Array.isArray(index?.records)) {
-    diagnostics.push({ path: file, line: null, kind: "advisory_unavailable", detail: "Expected npm v3 lockfile and fixture advisory index." });
+    diagnostics.push({ path: file, line: null, kind: "advisory_unavailable", detail: "The npm advisory check needs a supported v3 lockfile and an available advisory index." });
     return;
   }
   const matches = new Map();
@@ -242,8 +242,11 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
 }
 
 export function analyze(root, repo, index) {
-  const { files, excluded } = readTree(root);
-  const snapshot = sha(JSON.stringify([...files].sort(([a], [b]) => a.localeCompare(b, "en"))
+  return analyzeFiles(readTree(root), repo, index);
+}
+
+export function analyzeFiles({ files, excluded }, repo, index, commit = null) {
+  const sourceDigest = sha(JSON.stringify([...files].sort(([a], [b]) => a.localeCompare(b, "en"))
     .map(([file, bytes]) => [file, sha(bytes)])));
   const candidates = new Set([...files.keys()].filter(isSource));
   const diagnostics = [], findings = [], edges = [], nodes = [];
@@ -255,7 +258,7 @@ export function analyze(root, repo, index) {
   addCycles(repo, nodes, validEdges, findings);
   scanLockfile(repo, files, index, findings, diagnostics);
   return {
-    snapshot, analyzer: "devmind-ast/1.0.0", compiler: ts.version,
+    snapshot: commit ?? sourceDigest, ...(commit ? { sourceDigest } : {}), analyzer: "devmind-ast/1.0.0", compiler: ts.version,
     advisory: index?.revision ?? "unavailable",
     status: diagnostics.length ? "partial" : "complete",
     coverage: { eligible: candidates.size, parsed: nodes.length, excluded: excluded.length,

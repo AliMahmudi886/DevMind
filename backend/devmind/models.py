@@ -57,7 +57,8 @@ class Graph(Contract):
     edges: Annotated[list[Edge], Field(max_length=30000)]
 
 class Report(Contract):
-    snapshot: Fingerprint
+    snapshot: Annotated[str, Field(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")]
+    sourceDigest: Fingerprint | None = None
     analyzer: Literal["devmind-ast/1.0.0"]
     compiler: ShortText
     advisory: ShortText

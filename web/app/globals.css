@@ -157,3 +157,20 @@ select, textarea { border: 1px solid #41506a; border-radius: 7px; background: #1
   .section-title { flex-wrap: wrap; }
   .findings-panel .inline-field { display: flex; }
 }
+
+.top-right > a { color: var(--muted); font-size: 13px; white-space: nowrap; text-decoration: none; }
+.top-right > a:hover { color: var(--text); text-decoration: underline; }
+.github-access { display: grid; align-items: start; gap: 10px; padding: 18px; max-width: 430px; }
+.github-access input {
+  min-height: 40px; border: 1px solid #41506a; border-radius: 7px;
+  background: #131d2b; color: var(--text); padding: 9px 10px; font: inherit;
+}
+.github-access input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.github-access .primary { justify-self: start; }
+.github-connection {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; margin: 0 0 15px; color: var(--muted); font-size: 13px;
+}
+@media (max-width: 500px) {
+  .top-right .avatar { display: none; }
+}
