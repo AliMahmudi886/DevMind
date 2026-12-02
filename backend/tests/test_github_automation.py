@@ -291,3 +291,22 @@ def test_same_sha_is_rescanned_only_after_advisory_index_changes(integration, mo
     overview = client.get("/github", headers=auth).json()
     assert overview["scan"]["advisory_revision"] == revision
     assert client.post("/github/scans", json={}, headers=auth).json()["reused"]
+
+def test_same_sha_preserves_the_selected_analyzer_revision(integration, monkeypatch):
+    from devmind import github_queue
+
+    client, auth, _, worker_db, current_id = integration
+    endpoint = "/github/scans"
+    mark_report(monkeypatch, worker_db, current_id, BASE, [])
+    with monkeypatch.context() as context:
+        context.setattr(github_queue, "ANALYZER_REVISION", "devmind-ast/1.0.0")
+        response = client.post(endpoint, json={}, headers=auth)
+        assert response.status_code == 202
+        legacy = response.json()
+        assert legacy["id"] != current_id and not legacy["reused"]
+        assert client.get("/github", headers=auth).json()["scan"]["analysis_revision"] == "devmind-ast/1.0.0"
+        mark_report(monkeypatch, worker_db, legacy["id"], BASE, [])
+    current = client.post(endpoint, json={}, headers=auth).json()
+    assert current["reused"] and current["id"] == current_id
+    selected = client.get("/github", headers=auth).json()["scan"]
+    assert selected["id"] == current_id and selected["analysis_revision"] == "devmind-ast/1.1.0"

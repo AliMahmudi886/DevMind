@@ -21,7 +21,7 @@ BEGIN
     DELETE FROM devmind.sandbox_worker WHERE workspace_id=workspace;
     DELETE FROM devmind.sandbox_audit WHERE workspace_id=workspace;
     UPDATE devmind.repositories
-       SET active=false, access_epoch=access_epoch+1, github_head=NULL, github_head_checked_at=NULL,github_advisory_revision='unavailable',
+       SET active=false, access_epoch=access_epoch+1, github_head=NULL, github_head_checked_at=NULL,github_advisory_revision='unavailable',github_analysis_revision='devmind-ast/1.0.0',
            last_verified_at=NULL,github_installation=NULL,github_full_name=NULL,default_branch=NULL
        WHERE workspace_id=workspace AND github_id IS NOT NULL;
     INSERT INTO devmind.sandbox_audit(workspace_id,action,item_count)

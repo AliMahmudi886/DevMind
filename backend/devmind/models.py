@@ -40,6 +40,9 @@ class Coverage(Contract):
     excluded: Annotated[int, Field(ge=0, le=5000)]
     excludedPaths: Annotated[list[ShortText], Field(max_length=100)]
     diagnosticsTotal: Annotated[int, Field(ge=0)]
+    localStyleImports: Annotated[int, Field(ge=0)] | None = None
+    localWorkspaces: Annotated[int, Field(ge=0)] | None = None
+    workspaceLinks: Annotated[int, Field(ge=0)] | None = None
 
 class Diagnostic(Contract):
     path: ShortText
@@ -59,7 +62,7 @@ class Graph(Contract):
 class Report(Contract):
     snapshot: Annotated[str, Field(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")]
     sourceDigest: Fingerprint | None = None
-    analyzer: Literal["devmind-ast/1.0.0"]
+    analyzer: Literal["devmind-ast/1.0.0", "devmind-ast/1.1.0"]
     compiler: ShortText
     advisory: ShortText
     status: Literal["partial", "complete"]

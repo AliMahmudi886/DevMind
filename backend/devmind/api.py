@@ -9,7 +9,7 @@ from .github_routes import router as github_router
 from .github_webhook import router as github_webhooks
 from .sandbox_ops import router as operator_router
 from .scan_api import get_job, include_triage, member_can, require_json, write_triage
-from .settings import ACTOR, PROFILE, REPO, SNAPSHOTS, WORKSPACE
+from .settings import ACTOR, ANALYZER_REVISION, PROFILE, REPO, SNAPSHOTS, WORKSPACE
 
 app = FastAPI(title="DevMind local demo", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -84,12 +84,12 @@ def start_scan(payload: ScanRequest):
         if not usage:
             raise HTTPException(429, "The demo scan limit has been reached for today (UTC).")
         job = one(conn, """
-            INSERT INTO devmind.jobs(id, workspace_id, repository, access_epoch, revision, profile, expected_snapshot)
-            VALUES (:id, :workspace, :repo, :epoch, :revision, :profile, :snapshot)
+            INSERT INTO devmind.jobs(id, workspace_id, repository, access_epoch, revision, profile, expected_snapshot, analysis_revision)
+            VALUES (:id, :workspace, :repo, :epoch, :revision, :profile, :snapshot, :analysis)
             ON CONFLICT (workspace_id, repository) WHERE status IN ('queued', 'running') DO NOTHING
             RETURNING id, revision, status
         """, id=uuid4(), workspace=WORKSPACE, repo=REPO, epoch=epoch, revision=payload.revision,
-                  profile=PROFILE, snapshot=SNAPSHOTS[payload.revision])
+                  profile=PROFILE, snapshot=SNAPSHOTS[payload.revision], analysis=ANALYZER_REVISION)
         if not job:
             raise HTTPException(409, "A scan is already queued or running.")
         return dict(job)

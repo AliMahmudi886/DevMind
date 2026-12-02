@@ -2,6 +2,7 @@ from uuid import uuid4
 
 from .advisory_cache import freshly_selected
 from .db import one
+from .settings import ANALYZER_REVISION
 from .github_binding import GITHUB_PROFILE as PROFILE, GITHUB_WORKSPACE as WORKSPACE
 
 class QueueUnavailable(Exception):
@@ -16,18 +17,20 @@ def queue(conn, repo, sha, branch, checked):
     advisory = freshly_selected()
     updated = one(conn, """
         UPDATE devmind.repositories
-        SET github_head = :sha, github_head_checked_at = :checked, github_advisory_revision = :advisory
+        SET github_head = :sha, github_head_checked_at = :checked, github_advisory_revision = :advisory,
+            github_analysis_revision = :analysis
         WHERE workspace_id = :workspace AND name = :name AND access_epoch = :access_epoch AND active
           AND (github_head_checked_at IS NULL OR github_head_checked_at <= :checked)
         RETURNING name
-    """, **repo, workspace=WORKSPACE, sha=sha, checked=checked, advisory=advisory)
+    """, **repo, workspace=WORKSPACE, sha=sha, checked=checked, advisory=advisory, analysis=ANALYZER_REVISION)
     if not updated:
         raise QueueUnavailable(409, "A newer head or connection was already verified. Try again.")
     known = one(conn, """
         SELECT id, status, expected_snapshot FROM devmind.jobs
         WHERE workspace_id = :workspace AND repository = :name AND access_epoch = :access_epoch
-            AND expected_snapshot = :sha AND profile = :profile AND advisory_revision = :advisory AND status IN ('queued','running','complete','partial')
-    """, **repo, workspace=WORKSPACE, sha=sha, profile=PROFILE, advisory=advisory)
+            AND expected_snapshot = :sha AND profile = :profile AND advisory_revision = :advisory
+            AND analysis_revision = :analysis AND status IN ('queued','running','complete','partial')
+    """, **repo, workspace=WORKSPACE, sha=sha, profile=PROFILE, advisory=advisory, analysis=ANALYZER_REVISION)
     if known:
         return {**known, "reused": True}
     usage = one(conn, """
@@ -40,11 +43,11 @@ def queue(conn, repo, sha, branch, checked):
     if not usage:
         raise QueueUnavailable(429, "The workspace scan quota has been reached for today (UTC).")
     result = one(conn, """
-        INSERT INTO devmind.jobs (id,workspace_id,repository,access_epoch,revision,profile,expected_snapshot,branch,advisory_revision)
-        VALUES (:id,:workspace,:name,:access_epoch,'github',:profile,:sha,:branch,:advisory)
+        INSERT INTO devmind.jobs (id,workspace_id,repository,access_epoch,revision,profile,expected_snapshot,branch,advisory_revision,analysis_revision)
+        VALUES (:id,:workspace,:name,:access_epoch,'github',:profile,:sha,:branch,:advisory,:analysis)
         ON CONFLICT DO NOTHING
         RETURNING id,status,expected_snapshot
-    """, **repo, workspace=WORKSPACE, id=uuid4(), profile=PROFILE, sha=sha, branch=branch, advisory=advisory)
+    """, **repo, workspace=WORKSPACE, id=uuid4(), profile=PROFILE, sha=sha, branch=branch, advisory=advisory, analysis=ANALYZER_REVISION)
     if not result:
         raise QueueUnavailable(409, "A repository scan is already queued or running.")
     return {**result, "reused": False}

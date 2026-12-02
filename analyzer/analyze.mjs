@@ -4,6 +4,9 @@ import path from "node:path";
 import ts from "typescript";
 import semver from "semver";
 import { matchAdvisories } from "./advisory.mjs";
+import { localWorkspaces } from "./workspaces.mjs";
+
+import { CURRENT_ANALYZER, LEGACY_ANALYZER } from "./revisions.mjs";
 
 const MAX_ENTRIES = 5_000;
 const MAX_FILE = 1024 ** 2;
@@ -58,9 +61,14 @@ function functionName(node) {
   }
 }
 
-function resolveRelative(file, spec, files) {
+function relativePath(file, spec) {
   const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
-  if (target.startsWith("../") || target === "..") return undefined;
+  return target === ".." || target.startsWith("../") ? null : target;
+}
+
+function resolveRelative(file, spec, files) {
+  const target = relativePath(file, spec);
+  if (!target) return undefined;
   const extensions = file.includes(".") && /\.[cm]?tsx?$/.test(file) ? EXTENSIONS : [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"];
   const alternatives = /\.mjs$/.test(target) ? [target.replace(/\.mjs$/, ".mts")]
     : /\.cjs$/.test(target) ? [target.replace(/\.cjs$/, ".cts")]
@@ -77,7 +85,7 @@ function typeOnly(statement) {
     && bindings.elements.every(element => element.isTypeOnly);
 }
 
-function readAst(file, content, candidates, diagnostics, repo, findings, edges) {
+function readAst(file, content, candidates, diagnostics, repo, findings, edges, styles) {
   const source = ts.createSourceFile(file, content.toString("utf8"), ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length) {
     for (const diagnostic of source.parseDiagnostics.slice(0, 10)) {
@@ -138,7 +146,9 @@ function readAst(file, content, candidates, diagnostics, repo, findings, edges) 
       continue;
     }
     const target = resolveRelative(file, spec, candidates);
-    if (target) edges.push({ source: file, target, line: anchor });
+    const asset = styles && ts.isImportDeclaration(statement) && relativePath(file, spec);
+    if (asset && asset.endsWith(".css") && styles.files.has(asset)) styles.count++;
+    else if (target) edges.push({ source: file, target, line: anchor });
     else diagnostics.push({ path: file, line: anchor, kind: "unresolved_import", detail: spec.slice(0, 220) });
   }
   return true;
@@ -201,7 +211,7 @@ function addCycles(repo, nodes, edges, findings) {
   }
 }
 
-function scanLockfile(repo, files, index, findings, diagnostics) {
+function scanLockfile(repo, files, index, findings, diagnostics, coverage) {
   const file = "package-lock.json";
   let lock;
   try { lock = JSON.parse(files.get(file)?.toString() ?? "null"); } catch { /* reported below */ }
@@ -210,6 +220,11 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
     diagnostics.push({ path: file, line: null, kind: "lockfile_unsupported", detail: "A supported root npm v3 lockfile is required." });
     return;
   }
+  const local = coverage ? localWorkspaces(files, lock.packages) : null;
+  if (coverage) {
+    coverage.localWorkspaces = local.verified.size;
+    coverage.workspaceLinks = local.links.size;
+  }
   if (!(index?.source === "OSV" || Array.isArray(index?.records))) {
     diagnostics.push({ path: file, line: null, kind: "advisory_unavailable", detail: "No fresh npm advisory index was available for this scan." });
     return;
@@ -217,7 +232,7 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
   const matches = new Map();
   const uncertain = new Set();
   for (const [location, fact] of Object.entries(lock.packages)) {
-    if (location === "") continue;
+    if (location === "" || local?.verified.has(location) || local?.links.has(location)) continue;
     const name = /(?:^|\/)node_modules\/((?:@[a-z\d_.-]+\/)?[a-z\d_.-]+)$/i.exec(location)?.[1];
     const artifact = name?.split("/").at(-1);
     const expected = "https://registry.npmjs.org/" + name + "/-/" + artifact + "-" + fact?.version + ".tgz";
@@ -256,28 +271,32 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
   }
 }
 
-export function analyze(root, repo, index) {
-  return analyzeFiles(readTree(root), repo, index);
+export function analyze(root, repo, index, analyzer = CURRENT_ANALYZER) {
+  return analyzeFiles(readTree(root), repo, index, null, analyzer);
 }
 
-export function analyzeFiles({ files, excluded }, repo, index, commit = null) {
+export function analyzeFiles({ files, excluded }, repo, index, commit = null, analyzer = CURRENT_ANALYZER) {
+  if (![LEGACY_ANALYZER, CURRENT_ANALYZER].includes(analyzer)) throw new Error("Unknown analyzer revision");
+  const styles = analyzer === CURRENT_ANALYZER ? { files, count: 0 } : null;
+  const extraCoverage = styles ? { localWorkspaces: 0, workspaceLinks: 0 } : null;
   const sourceDigest = sha(JSON.stringify([...files].sort(([a], [b]) => a.localeCompare(b, "en"))
     .map(([file, bytes]) => [file, sha(bytes)])));
   const candidates = new Set([...files.keys()].filter(isSource));
   const diagnostics = [], findings = [], edges = [], nodes = [];
   for (const file of candidates) {
-    if (readAst(file, files.get(file), candidates, diagnostics, repo, findings, edges)) nodes.push(file);
+    if (readAst(file, files.get(file), candidates, diagnostics, repo, findings, edges, styles)) nodes.push(file);
   }
   const parsed = new Set(nodes);
   const validEdges = edges.filter(edge => parsed.has(edge.target));
   addCycles(repo, nodes, validEdges, findings);
-  scanLockfile(repo, files, index, findings, diagnostics);
+  scanLockfile(repo, files, index, findings, diagnostics, extraCoverage);
   return {
-    snapshot: commit ?? sourceDigest, ...(commit ? { sourceDigest } : {}), analyzer: "devmind-ast/1.0.0", compiler: ts.version,
+    snapshot: commit ?? sourceDigest, ...(commit ? { sourceDigest } : {}), analyzer, compiler: ts.version,
     advisory: index?.revision ?? "unavailable",
     status: diagnostics.length ? "partial" : "complete",
     coverage: { eligible: candidates.size, parsed: nodes.length, excluded: excluded.length,
-      excludedPaths: excluded.slice(0, 100), diagnosticsTotal: diagnostics.length },
+      excludedPaths: excluded.slice(0, 100), diagnosticsTotal: diagnostics.length,
+      ...(styles ? { localStyleImports: styles.count, ...extraCoverage } : {}) },
     diagnostics: diagnostics.slice(0, 100),
     findings: findings.sort((a, b) => a.fingerprint.localeCompare(b.fingerprint, "en")),
     graph: { nodes, edges: validEdges },

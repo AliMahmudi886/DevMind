@@ -10,7 +10,8 @@ export type Finding = {
 export type Report = {
   snapshot: string; sourceDigest?: string | null; analyzer: string; compiler: string; advisory: string; status: "complete" | "partial";
   findings: Finding[];
-  coverage: { eligible: number; parsed: number; excluded: number; excludedPaths: string[]; diagnosticsTotal: number };
+  coverage: { eligible: number; parsed: number; excluded: number; excludedPaths: string[]; diagnosticsTotal: number;
+    localStyleImports?: number | null; localWorkspaces?: number | null; workspaceLinks?: number | null };
   diagnostics: { path: string; line: number | null; kind: string; detail: string }[];
   graph: { nodes: string[]; edges: { source: string; target: string; line: number }[] };
 };
@@ -25,7 +26,7 @@ export type Overview = {
   connection_epoch?: number;
   scan: null | {
     id: string; revision: Revision | "github"; status: "queued" | "running" | "complete" | "partial" | "failed" | "canceled";
-    attempts: number; error: string | null; created_at: string; finished_at: string | null; expected_snapshot: string; advisory_revision?: string; branch?: string | null; report: Report | null;
+    attempts: number; error: string | null; created_at: string; finished_at: string | null; expected_snapshot: string; advisory_revision?: string; analysis_revision?: string; branch?: string | null; report: Report | null;
   };
   comparison?: Comparison | null;
   baselines?: { sha: string; finished_at: string }[];

@@ -30,7 +30,7 @@ A refresh writes a normalized content-addressed index and atomically updates the
 
 ## How to read results
 
-- The scan key includes the advisory index digest. A new snapshot of the advisory data can trigger a new scan of the same source SHA. Unchanged digest and SHA reuse the same result. Baseline comparisons use the same index version to prevent provider changes from appearing as source remediation.
+- The scan key includes the advisory index digest and analyzer revision. A new snapshot of the advisory data can trigger a new scan of the same source SHA. Unchanged digest, analyzer revision and SHA reuse the same result. Baseline comparisons use the same index version to prevent provider changes from appearing as source remediation.
 - The matcher handles published exact versions and npm ecosystem intervals with valid SemVer boundaries, including inclusive last-affected and exclusive fixed or limit events. A limit is never presented as a fixed release. Withdrawn records are skipped. A package linked from a private registry, unverified alias, unsupported entry or unsupported advisory range can leave coverage partial.
 - Evidence shows the exact installed version and lockfile location, advisory ID, match basis, index digest and published fixed versions when available. Severity uses an upstream published label when recognized and otherwise stays unknown. A result means the package version matched the reviewed data. Exploitability of a particular deployment remains outside this analysis.
 - The fixture demo retains its synthetic advisory data. No provider data is committed to the DevMind repository. The public dataset remains subject to its upstream attribution and licensing.

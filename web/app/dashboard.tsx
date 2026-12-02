@@ -127,6 +127,9 @@ function Coverage({ report }: { report: Report }) {
       <div><dt>Advisory index</dt><dd><code>{report.advisory}</code></dd></div>
       <div><dt>Snapshot digest</dt><dd><code>{report.snapshot}</code></dd></div>
       <div><dt>Excluded paths</dt><dd>{report.coverage.excluded}</dd></div>
+      {report.coverage.localStyleImports != null && <div><dt>Local CSS imports</dt><dd>{report.coverage.localStyleImports}</dd></div>}
+      {report.coverage.localWorkspaces != null && <div><dt>Local workspaces</dt><dd>{report.coverage.localWorkspaces}</dd></div>}
+      {report.coverage.workspaceLinks != null && <div><dt>Workspace links</dt><dd>{report.coverage.workspaceLinks}</dd></div>}
     </dl>
     {!!report.coverage.excludedPaths.length && <ul className="edge-list">{report.coverage.excludedPaths.map(item => <li key={item}><code>{item}</code></li>)}</ul>}
     <h3>Diagnostics ({report.coverage.diagnosticsTotal})</h3>
@@ -346,7 +349,7 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
         </div>}
         {view === "Pull request" && overview?.connection === "connected" && <PullRequest
           key={overview.repository + ":" + overview.connection_epoch} enabled={pullEnabled} load={number => callApi("/pulls/" + number)} />}
-        {view === "Comparison" && (githubMode ? <GitHubCompare key={scan ? scan.expected_snapshot + ":" + scan.advisory_revision : "missing"}
+        {view === "Comparison" && (githubMode ? <GitHubCompare key={scan ? scan.expected_snapshot + ":" + scan.advisory_revision + ":" + scan.analysis_revision : "missing"}
           head={scan?.expected_snapshot} candidates={overview?.baselines ?? []}
           compare={(baseline, head) => callApi("/comparison", "POST", { baseline, head })} />
           : <Compare comparison={overview?.comparison ?? null} />)}

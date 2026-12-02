@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { INDEX_REVISION } from "./advisory.mjs";
+import { CURRENT_ANALYZER, LEGACY_ANALYZER } from "./revisions.mjs";
 
 const spool = "/spool";
 const workPattern = /^[0-9a-f]{32}\.json\.work$/;
@@ -42,16 +43,17 @@ async function processRequest(name) {
   let output;
   try {
     if ((await stat(claimed)).size > 512) throw new Error("Invalid request");
-    const { revision, sha, repositoryId, indexRevision } = JSON.parse(await readFile(claimed, "utf8"));
+    const { revision, sha, repositoryId, indexRevision, analyzerRevision = LEGACY_ANALYZER } = JSON.parse(await readFile(claimed, "utf8"));
+    if (![CURRENT_ANALYZER, LEGACY_ANALYZER].includes(analyzerRevision)) throw new Error("Invalid analyzer revision");
     if (revision === "github") {
       if (!/^[a-f0-9]{40}$/.test(sha) || !/^[1-9][0-9]{0,18}$/.test(repositoryId)) throw new Error("Invalid snapshot");
       if (indexRevision !== undefined && !INDEX_REVISION.test(indexRevision)) throw new Error("Invalid advisory revision");
-      const args = [revision, sha, repositoryId, name.slice(0, 32)];
+      const args = [revision, sha, repositoryId, name.slice(0, 32), analyzerRevision];
       if (indexRevision) args.push(indexRevision);
       output = await run(args);
     } else {
       if (!["baseline", "remediated"].includes(revision)) throw new Error("Unknown fixture");
-      output = await run([revision]);
+      output = await run([revision, analyzerRevision]);
     }
   } catch {
     output = JSON.stringify({ error: "The analyzer could not read this source snapshot. It may exceed the sandbox's archive limits." });

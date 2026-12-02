@@ -42,7 +42,7 @@ def analyze_snapshot(job, github=None, repo=None, token=None):
     index_path = pending.with_name(key + ".advisory.json")
     result = SPOOL / "results" / pending.name
     try:
-        request = {"revision": job["revision"]}
+        request = {"revision": job["revision"], "analyzerRevision": job["analysis_revision"]}
         if github:
             github.archive(repo["github_full_name"], token, job["expected_snapshot"], download)
             download.replace(archive)
@@ -70,8 +70,8 @@ def analyze_snapshot(job, github=None, repo=None, token=None):
                 if len(raw) > MAX_OUTPUT:
                     raise ValueError("Result exceeded bound")
                 report = Report.model_validate_json(raw)
-                if report.snapshot != job["expected_snapshot"] or (github and (not report.sourceDigest or
-                        report.advisory != job["advisory_revision"])):
+                if (report.snapshot != job["expected_snapshot"] or report.analyzer != job["analysis_revision"]
+                        or github and (not report.sourceDigest or report.advisory != job["advisory_revision"])):
                     raise ValueError("Report does not match the admitted snapshot")
                 return report
             time.sleep(POLL_SECONDS)
@@ -128,7 +128,7 @@ def process_job(job):
     profile = gb.GITHUB_PROFILE if remote else PROFILE
     with tenant(job["workspace_id"]) as conn:
         accepted = one(conn, """
-            SELECT expected_snapshot, advisory_revision FROM devmind.jobs
+            SELECT expected_snapshot, advisory_revision, analysis_revision FROM devmind.jobs
             WHERE workspace_id = :workspace_id AND id = :id AND profile = :profile AND fence = :fence
         """, **job, profile=profile)
         active = job["workspace_id"] == workspace and binding_active(conn, job)

@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test:analyzer": "node --test analyzer/test.mjs analyzer/archive.test.mjs analyzer/advisory.test.mjs",
+    "test:analyzer": "node --test analyzer/test.mjs analyzer/archive.test.mjs analyzer/advisory.test.mjs analyzer/coverage.test.mjs",
     "benchmark:analyzer": "node analyzer/benchmark.mjs",
     "typecheck": "npm run typecheck -w web",
     "build": "npm run build -w web",

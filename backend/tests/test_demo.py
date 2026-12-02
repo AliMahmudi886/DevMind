@@ -78,6 +78,8 @@ def test_real_worker_publishes_baseline_partial_comparison_and_remediation():
     queued = client.post("/demo/scans", json={"revision": "baseline"})
     assert queued.status_code == 202
     baseline = wait_for_scan(queued.json()["id"])["scan"]
+    assert baseline["analysis_revision"] == baseline["report"]["analyzer"] == "devmind-ast/1.1.0"
+    assert baseline["report"]["coverage"]["workspaceLinks"] == 0
     findings = baseline["report"]["findings"]
     assert len(findings) == 3
     assert baseline["report"]["coverage"]["parsed"] == 3

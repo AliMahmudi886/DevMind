@@ -21,9 +21,9 @@ def member_can(conn, workspace, actor, action):
     if not role or action not in PERMISSIONS[role["role"]]:
         raise HTTPException(403, "This action is unavailable for your workspace role.")
 
-def get_job(conn, epoch, job_id=None, *, workspace=WORKSPACE, repo=REPO, profile=PROFILE, head=None, advisory=None):
+def get_job(conn, epoch, job_id=None, *, workspace=WORKSPACE, repo=REPO, profile=PROFILE, head=None, advisory=None, analysis=None):
     return one(conn, """
-        SELECT j.id, j.revision, j.status, j.attempts, j.error, j.created_at, j.finished_at, j.expected_snapshot, j.branch, j.advisory_revision, r.report
+        SELECT j.id, j.revision, j.status, j.attempts, j.error, j.created_at, j.finished_at, j.expected_snapshot, j.branch, j.advisory_revision, j.analysis_revision, r.report
         FROM devmind.jobs j
         LEFT JOIN devmind.scan_results r
             ON (r.workspace_id, r.repository, r.job_id) = (j.workspace_id, j.repository, j.id)
@@ -31,8 +31,9 @@ def get_job(conn, epoch, job_id=None, *, workspace=WORKSPACE, repo=REPO, profile
           AND j.profile = :profile AND (CAST(:job_id AS uuid) IS NULL OR j.id = :job_id)
           AND (CAST(:head AS text) IS NULL OR j.expected_snapshot = :head)
           AND (CAST(:advisory AS text) IS NULL OR j.advisory_revision = :advisory)
+          AND (CAST(:analysis AS text) IS NULL OR j.analysis_revision = :analysis)
         ORDER BY j.created_at DESC, j.id DESC LIMIT 1
-    """, workspace=workspace, repo=repo, epoch=epoch, profile=profile, job_id=job_id, head=head, advisory=advisory)
+    """, workspace=workspace, repo=repo, epoch=epoch, profile=profile, job_id=job_id, head=head, advisory=advisory, analysis=analysis)
 
 def include_triage(conn, job, epoch, *, workspace=WORKSPACE, repo=REPO, profile=PROFILE):
     if not job["report"]:
