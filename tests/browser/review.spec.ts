@@ -7,8 +7,18 @@ test("mobile review follows fixture scan, triage, graph and comparison", async (
   await page.getByRole("link", { name: "Skip to repository" }).focus();
   await expect(page.getByRole("link", { name: "Skip to repository" })).toBeFocused();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: "Run scan" }).click();
-  await expect(page.getByRole("status")).toContainText("complete", { timeout: 25_000 });
+  const [admitted] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/demo/scans") && response.request().method() === "POST"),
+    page.getByRole("button", { name: "Run scan" }).click(),
+  ]);
+  expect(admitted.status()).toBe(202);
+  const { id } = await admitted.json();
+  await expect.poll(async () => {
+    const response = await page.request.get("/api/demo");
+    const { scan } = await response.json();
+    return { id: scan?.id, status: scan?.status };
+  }, { timeout: 25_000 }).toEqual({ id, status: "complete" });
+  await expect(page.getByRole("status")).toContainText("Baseline fixture");
   await expect(page.getByRole("button", { name: /Known dependency advisory/ })).toBeVisible();
   if (await page.getByRole("button", { name: "Reopen" }).isVisible()) {
     await page.getByRole("button", { name: "Reopen" }).click();
