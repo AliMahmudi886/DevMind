@@ -10,6 +10,7 @@ from .db import engine, one, tenant
 from .github_provider import GitHubError
 from .github_reconcile import reconcile
 from .models import Report
+from .sandbox_ops import heartbeat, maintenance
 from .settings import MAX_OUTPUT, PROFILE, REPO, SPOOL, WORKSPACE
 
 LOG = logging.getLogger("devmind.worker")
@@ -159,10 +160,16 @@ def main():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    mailbox_at = periodic_at = 0
+    mailbox_at = periodic_at = heartbeat_at = maintenance_at = 0
     while True:
         try:
             now = time.monotonic()
+            if now >= heartbeat_at:
+                heartbeat_at = now + 10
+                heartbeat()
+            if now >= maintenance_at:
+                maintenance_at = now + 300
+                maintenance()
             if now >= mailbox_at:
                 periodic = now >= periodic_at
                 delay = reconcile(periodic=periodic)

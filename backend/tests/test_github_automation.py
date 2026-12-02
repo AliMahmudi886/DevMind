@@ -129,6 +129,8 @@ def test_signed_delivery_dedup_out_of_order_recovery_and_revocation(integration,
     assert worker_tick(monkeypatch, worker_db) == 0
     assert client.get("/github", headers=auth).json()["connection"] == "connected"
     fake.revoked = True
+    removal = removal.replace(b'"removed"', b'"removed", "sequence": 2')
+    assert client.post(endpoint, content=removal, headers=signature(removal, "installation_repositories")).json()["status"] == "accepted"
     worker_tick(monkeypatch, worker_db, periodic=True)
     assert client.get("/github", headers=auth).json()["connection"] == "disconnected"
 
@@ -192,3 +194,85 @@ def test_pr_endpoint_gates_permission_and_uses_selected_public_repo(integration,
     assert result.status_code == 200 and result.json()["files"][0]["head_status"] == "unscanned"
     assert result.json()["comparison"]["available"] is False
     assert client.get("/github", headers=auth).json()["scan"]["expected_snapshot"] == BASE
+
+def test_operator_status_and_retention_remove_revoked_data(integration, monkeypatch, tmp_path):
+    from devmind.sandbox_ops import heartbeat, maintenance
+    from sqlalchemy.exc import DBAPIError
+
+    client, auth, _, worker_db, job_id = integration
+    endpoint = "/ops/status"
+    actor = "synthetic-operator-" + "7"*40
+    item = {"fingerprint": "a" * 64, "title": "Synthetic secret phrase", "path": "src/hidden.ts"}
+    mark_report(monkeypatch, worker_db, job_id, BASE, [item])
+    triage_endpoint = f"/github/scans/{job_id}/findings/{item['fingerprint']}/triage"
+    assert client.put(triage_endpoint, json={"state":"dismissed","reason":"private test notes"}, headers=auth).status_code == 200
+    monkeypatch.delenv("DEVMIND_OPERATOR_KEY", raising=False)
+    assert client.get(endpoint).status_code == 503
+    monkeypatch.setenv("DEVMIND_OPERATOR_KEY", actor)
+    assert client.get(endpoint, headers=auth).status_code == 401
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / ".parser-heartbeat").write_text("ready")
+    with monkeypatch.context() as context:
+        context.setattr(db, "engine", worker_db)
+        heartbeat(tmp_path)
+    metrics = client.get(endpoint, headers={"Authorization": f"Bearer {actor}"})
+    assert metrics.json()["parser"] == metrics.json()["worker"] == "healthy"
+    assert metrics.headers["cache-control"] == "no-store"
+    assert "private test notes" not in metrics.text and "src/hidden.ts" not in metrics.text
+    with pytest.raises(DBAPIError):
+        with db.tenant(WORKSPACE) as conn:
+            conn.execute(text("SELECT devmind.purge_sandbox()"))
+
+    assert client.post("/github/disconnect", json={}, headers=auth).status_code == 200
+    with monkeypatch.context() as context:
+        context.setattr(db, "engine", worker_db)
+        maintenance()
+    with db.tenant(WORKSPACE) as conn:
+        assert conn.execute(text("SELECT count(*) FROM devmind.scan_results WHERE job_id=:job"),
+                            {"job": job_id}).scalar_one() == 1
+
+    admin_url = make_url(os.environ["DATABASE_URL"]).set(username="devmind_admin", password="demo-admin")
+    admin = create_engine(admin_url)
+    try:
+        with admin.begin() as conn:
+            conn.execute(text("""
+                UPDATE devmind.repositories SET revoked_at=now()-interval '25 hours'
+                WHERE workspace_id=:workspace AND github_id=:repo AND NOT active
+            """), {"workspace": WORKSPACE, "repo": REPO_ID})
+    finally:
+        admin.dispose()
+    with monkeypatch.context() as context:
+        context.setattr(db, "engine", worker_db)
+        assert maintenance() >= 2
+        assert maintenance() == 0
+    with db.tenant(WORKSPACE) as conn:
+        for table in ("triage_events", "scan_results", "jobs"):
+            assert conn.execute(text(f"SELECT count(*) FROM devmind.{table} WHERE repository=:repo"),
+                                {"repo": f"github:{REPO_ID}"}).scalar_one() == 0
+        row = conn.execute(text("""
+            SELECT active,github_full_name,github_installation FROM devmind.repositories WHERE github_id=:repo
+        """), {"repo": REPO_ID}).one()
+        assert tuple(row) == (False, None, None)
+        actions = conn.execute(text("SELECT action FROM devmind.sandbox_audit")).scalars().all()
+        assert {'connected','scan_queued','scan_partial','triage_dismissed','revoked','purged'} <= set(actions)
+
+def test_quota_exhaustion_preserves_displayed_head(integration):
+    client, auth, fake, _, _ = integration
+    counter = text("""
+        SELECT admitted FROM devmind.daily_scan_usage
+        WHERE workspace_id=:workspace AND day=(now() AT TIME ZONE 'UTC')::date
+    """)
+    setter = text("""
+        UPDATE devmind.daily_scan_usage SET admitted=:count
+        WHERE workspace_id=:workspace AND day=(now() AT TIME ZONE 'UTC')::date
+    """)
+    with db.tenant(WORKSPACE) as conn:
+        original = conn.execute(counter, {"workspace": WORKSPACE}).scalar_one()
+        conn.execute(setter, {"workspace": WORKSPACE, "count": 100})
+    try:
+        fake.head = HEAD
+        assert client.post("/github/scans", json={}, headers=auth).status_code == 429
+        assert client.get("/github", headers=auth).json()["scan"]["expected_snapshot"] == BASE
+    finally:
+        with db.tenant(WORKSPACE) as conn:
+            conn.execute(setter, {"workspace": WORKSPACE, "count": original})

@@ -43,6 +43,6 @@ For PowerShell, set `$env:PYTHONPATH = 'backend'` and `$env:DATABASE_URL = 'post
 
 ## Connect a public GitHub sandbox
 
-GitHub analysis is opt-in. Follow the [GitHub public sandbox setup](docs/GITHUB_SANDBOX_SETUP.md) to register a read-only GitHub App, enroll one public repository and scan its default branch at a pinned commit. The [Phase 2 handoff](docs/PHASE_2_RESULTS.md) records verification and the live installation gate. See [GitHub automation and baseline comparison](docs/GITHUB_AUTOMATION.md) for automatic public sandbox scans and verified comparisons. [Read-only pull request context](docs/GITHUB_PULL_REQUESTS.md) is available with separate permission approval.
+GitHub analysis is opt-in. Follow the [GitHub public sandbox setup](docs/GITHUB_SANDBOX_SETUP.md) to register a read-only GitHub App, enroll one public repository and scan its default branch at a pinned commit. The [Phase 2 handoff](docs/PHASE_2_RESULTS.md) records verification and the live installation gate. See [GitHub automation and baseline comparison](docs/GITHUB_AUTOMATION.md) for automatic public sandbox scans and verified comparisons. [Read-only pull request context](docs/GITHUB_PULL_REQUESTS.md) is available with separate permission approval. See [public sandbox operations](docs/PUBLIC_SANDBOX_OPERATIONS.md) for queue health, retention and the isolated recovery rehearsal.
 
 Phase 0 proposals are in [docs](docs/IMPLEMENTATION_ROADMAP.md). See the [Phase 1 handoff](docs/PHASE_1_RESULTS.md) for measured results and gates before GitHub setup.

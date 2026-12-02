@@ -63,7 +63,12 @@ const requests = path.join(spool, "requests");
 for (const name of await readdir(requests)) {
   if (workPattern.test(name)) await rm(path.join(requests, name), { force: true });
 }
+let heartbeatAt = 0;
 for (;;) {
+  if (Date.now() >= heartbeatAt) {
+    await writeFile(path.join(spool, "results", ".parser-heartbeat"), "ready\n");
+    heartbeatAt = Date.now() + 10_000;
+  }
   const entries = (await readdir(requests)).filter(name => requestPattern.test(name)).sort();
   for (const name of entries) await processRequest(name);
   await delay(250);

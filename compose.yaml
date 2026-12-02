@@ -55,6 +55,7 @@ services:
     <<: *backend
     environment:
       DATABASE_URL: postgresql+psycopg://devmind_api:demo-api@db:5432/devmind
+      DEVMIND_OPERATOR_KEY: ${DEVMIND_OPERATOR_KEY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:

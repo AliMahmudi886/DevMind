@@ -53,9 +53,6 @@ def revoke(conn, repo):
     revoked = one(conn, """
         UPDATE devmind.repositories SET active = false, access_epoch = access_epoch + 1, last_verified_at = NULL, github_head = NULL, github_head_checked_at = NULL
         WHERE workspace_id = :workspace AND name = :name AND access_epoch = :access_epoch AND active
-          AND NOT EXISTS (SELECT 1 FROM devmind.github_deliveries d
-             WHERE d.workspace_id=:workspace AND d.repository=:name AND d.access_epoch=:access_epoch
-               AND d.event_kind='access' AND d.processed_at IS NULL)
         RETURNING name
     """, **repo, workspace=GITHUB_WORKSPACE)
     if revoked:
