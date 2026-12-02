@@ -346,7 +346,7 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
         </div>}
         {view === "Pull request" && overview?.connection === "connected" && <PullRequest
           key={overview.repository + ":" + overview.connection_epoch} enabled={pullEnabled} load={number => callApi("/pulls/" + number)} />}
-        {view === "Comparison" && (githubMode ? <GitHubCompare key={scan?.expected_snapshot ?? "missing"}
+        {view === "Comparison" && (githubMode ? <GitHubCompare key={scan ? scan.expected_snapshot + ":" + scan.advisory_revision : "missing"}
           head={scan?.expected_snapshot} candidates={overview?.baselines ?? []}
           compare={(baseline, head) => callApi("/comparison", "POST", { baseline, head })} />
           : <Compare comparison={overview?.comparison ?? null} />)}

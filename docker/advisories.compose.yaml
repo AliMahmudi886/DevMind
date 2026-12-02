@@ -1,0 +1,17 @@
+services:
+  api:
+    environment:
+      DEVMIND_ADVISORY_DIR: /run/devmind/advisories
+    volumes:
+      - type: bind
+        source: ${DEVMIND_ADVISORY_DIR:?Set the local directory of the refreshed advisory index}
+        target: /run/devmind/advisories
+        read_only: true
+  worker:
+    environment:
+      DEVMIND_ADVISORY_DIR: /run/devmind/advisories
+    volumes:
+      - type: bind
+        source: ${DEVMIND_ADVISORY_DIR:?Set the local directory of the refreshed advisory index}
+        target: /run/devmind/advisories
+        read_only: true

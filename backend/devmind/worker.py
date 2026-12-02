@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from . import github_binding as gb
+from .advisory_cache import UNAVAILABLE, stage_index
 from .db import engine, one, tenant
 from .github_provider import GitHubError
 from .github_reconcile import reconcile
@@ -38,6 +39,7 @@ def analyze_snapshot(job, github=None, repo=None, token=None):
     temporary = pending.with_suffix(".tmp")
     archive = pending.with_name(key + ".tar.gz")
     download = archive.with_suffix(".tmp")
+    index_path = pending.with_name(key + ".advisory.json")
     result = SPOOL / "results" / pending.name
     try:
         request = {"revision": job["revision"]}
@@ -45,6 +47,13 @@ def analyze_snapshot(job, github=None, repo=None, token=None):
             github.archive(repo["github_full_name"], token, job["expected_snapshot"], download)
             download.replace(archive)
             request.update(sha=job["expected_snapshot"], repositoryId=str(repo["github_id"]))
+            revision = job["advisory_revision"]
+            if revision != UNAVAILABLE:
+                try:
+                    stage_index(revision, index_path)
+                except (OSError, ValueError) as error:
+                    raise GitHubError("The pinned npm advisory index is unavailable or invalid.") from error
+                request["indexRevision"] = revision
         temporary.write_text(json.dumps(request), encoding="utf-8")
         temporary.replace(pending)
         deadline = time.monotonic() + WAIT_SECONDS
@@ -61,13 +70,14 @@ def analyze_snapshot(job, github=None, repo=None, token=None):
                 if len(raw) > MAX_OUTPUT:
                     raise ValueError("Result exceeded bound")
                 report = Report.model_validate_json(raw)
-                if report.snapshot != job["expected_snapshot"] or (github and not report.sourceDigest):
+                if report.snapshot != job["expected_snapshot"] or (github and (not report.sourceDigest or
+                        report.advisory != job["advisory_revision"])):
                     raise ValueError("Report does not match the admitted snapshot")
                 return report
             time.sleep(POLL_SECONDS)
         raise TimeoutError("Analyzer did not respond")
     finally:
-        for path in (temporary, pending, result, archive, download):
+        for path in (temporary, pending, result, archive, download, index_path):
             try:
                 path.unlink(missing_ok=True)
             except PermissionError:
@@ -118,7 +128,7 @@ def process_job(job):
     profile = gb.GITHUB_PROFILE if remote else PROFILE
     with tenant(job["workspace_id"]) as conn:
         accepted = one(conn, """
-            SELECT expected_snapshot FROM devmind.jobs
+            SELECT expected_snapshot, advisory_revision FROM devmind.jobs
             WHERE workspace_id = :workspace_id AND id = :id AND profile = :profile AND fence = :fence
         """, **job, profile=profile)
         active = job["workspace_id"] == workspace and binding_active(conn, job)

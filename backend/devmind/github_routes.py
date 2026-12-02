@@ -65,7 +65,7 @@ def overview():
                     "connection_epoch": repo["access_epoch"], "scan": None}
         if repo["fresh"] and repo["github_head"]:
             scope = {"workspace": WORKSPACE, "repo": repo["name"], "profile": PROFILE}
-            job = get_job(conn, repo["access_epoch"], head=repo["github_head"], **scope)
+            job = get_job(conn, repo["access_epoch"], head=repo["github_head"], advisory=repo["github_advisory_revision"], **scope)
             response["scan"] = include_triage(conn, job, repo["access_epoch"], **scope) if job else None
             if job:
                 response["branch"] = job["branch"]
@@ -167,7 +167,7 @@ def comparison(payload: SnapshotPair):
         if not repo or not repo["fresh"] or repo["github_head"] != payload.head:
             return {"available": False, "reason": "The selected snapshot or GitHub connection changed."}
         current = get_job(conn, repo["access_epoch"], workspace=WORKSPACE, repo=repo["name"], profile=PROFILE,
-                          head=payload.head)
+                          head=payload.head, advisory=repo["github_advisory_revision"])
         candidates = baseline_rows(conn, repo, current, payload.baseline)
         if not candidates or not current:
             return {"available": False, "reason": "No matching baseline was scanned on this branch."}
@@ -181,8 +181,8 @@ def comparison(payload: SnapshotPair):
         return {"available": False, "reason": "GitHub ancestry could not be verified.", "retry_after": error.retry_after}
     with tenant(WORKSPACE) as conn:
         fresh = gb.binding(conn, lock=True)
-        if not fresh or not fresh["fresh"] or (fresh["name"], fresh["access_epoch"], fresh["github_head"]) != (
-            repo["name"], repo["access_epoch"], payload.head
+        if not fresh or not fresh["fresh"] or (fresh["name"], fresh["access_epoch"], fresh["github_head"], fresh["github_advisory_revision"]) != (
+            repo["name"], repo["access_epoch"], payload.head, repo["github_advisory_revision"]
         ):
             return {"available": False, "reason": "The selected snapshot or GitHub connection changed."}
         return deltas(previous, current["report"])
@@ -209,7 +209,8 @@ def pull_request(number: Annotated[int, Path(gt=0, le=2_147_483_647)]):
             raise HTTPException(409, "The GitHub repository connection changed.")
         if result["merge_base"] and (result["files"] or not result["issues"]):
             scope = {"workspace": WORKSPACE, "repo": repo["name"], "profile": PROFILE}
-            previous = get_job(conn, repo["access_epoch"], head=result["merge_base"], **scope)
             current = get_job(conn, repo["access_epoch"], head=result["head"], **scope)
+            previous = get_job(conn, repo["access_epoch"], head=result["merge_base"],
+                               advisory=current["advisory_revision"] if current else None, **scope)
             annotate(result, previous["report"] if previous else None, current["report"] if current else None)
     return result

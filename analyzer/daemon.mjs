@@ -3,6 +3,7 @@ import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { INDEX_REVISION } from "./advisory.mjs";
 
 const spool = "/spool";
 const workPattern = /^[0-9a-f]{32}\.json\.work$/;
@@ -41,10 +42,13 @@ async function processRequest(name) {
   let output;
   try {
     if ((await stat(claimed)).size > 512) throw new Error("Invalid request");
-    const { revision, sha, repositoryId } = JSON.parse(await readFile(claimed, "utf8"));
+    const { revision, sha, repositoryId, indexRevision } = JSON.parse(await readFile(claimed, "utf8"));
     if (revision === "github") {
       if (!/^[a-f0-9]{40}$/.test(sha) || !/^[1-9][0-9]{0,18}$/.test(repositoryId)) throw new Error("Invalid snapshot");
-      output = await run([revision, sha, repositoryId, name.slice(0, 32)]);
+      if (indexRevision !== undefined && !INDEX_REVISION.test(indexRevision)) throw new Error("Invalid advisory revision");
+      const args = [revision, sha, repositoryId, name.slice(0, 32)];
+      if (indexRevision) args.push(indexRevision);
+      output = await run(args);
     } else {
       if (!["baseline", "remediated"].includes(revision)) throw new Error("Unknown fixture");
       output = await run([revision]);

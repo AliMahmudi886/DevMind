@@ -25,7 +25,7 @@ export type Overview = {
   connection_epoch?: number;
   scan: null | {
     id: string; revision: Revision | "github"; status: "queued" | "running" | "complete" | "partial" | "failed" | "canceled";
-    attempts: number; error: string | null; created_at: string; finished_at: string | null; expected_snapshot: string; branch?: string | null; report: Report | null;
+    attempts: number; error: string | null; created_at: string; finished_at: string | null; expected_snapshot: string; advisory_revision?: string; branch?: string | null; report: Report | null;
   };
   comparison?: Comparison | null;
   baselines?: { sha: string; finished_at: string }[];

@@ -33,7 +33,7 @@ def provider():
 
 def binding(conn, *, lock=False):
     return one(conn, """
-        SELECT name, access_epoch, github_id, github_installation, github_full_name, default_branch, github_head,
+        SELECT name, access_epoch, github_id, github_installation, github_full_name, default_branch, github_head, github_advisory_revision,
                last_verified_at > now() - interval '90 seconds' AS fresh
         FROM devmind.repositories
         WHERE workspace_id = :workspace AND github_id IS NOT NULL AND active
@@ -51,7 +51,7 @@ def refresh(conn, repo, branch):
 
 def revoke(conn, repo):
     revoked = one(conn, """
-        UPDATE devmind.repositories SET active = false, access_epoch = access_epoch + 1, last_verified_at = NULL, github_head = NULL, github_head_checked_at = NULL
+        UPDATE devmind.repositories SET active = false, access_epoch = access_epoch + 1, last_verified_at = NULL, github_head = NULL, github_head_checked_at = NULL, github_advisory_revision = 'unavailable'
         WHERE workspace_id = :workspace AND name = :name AND access_epoch = :access_epoch AND active
         RETURNING name
     """, **repo, workspace=GITHUB_WORKSPACE)

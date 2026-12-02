@@ -14,7 +14,7 @@ An authenticated removal from the selected installation immediately hides result
 
 Open **Comparison** in the GitHub sandbox and choose a scanned baseline for the displayed head. The API requires both snapshots in the same repository connection epoch and branch, comparable analyzer/compiler/advisory versions, and GitHub confirmation that the selected baseline commit is the head's ancestor. Diverged or inaccessible history gives an explicit unavailable state.
 
-The page shows counts for new, recurring, resolved and unverified findings. A missing finding is unverified when either report is partial. For example, public sandbox scans currently remain partial while the public npm advisory index is unavailable.
+The page shows counts for new, recurring, resolved and unverified findings. A missing finding is unverified when either report is partial. Public sandbox scans remain partial when their [local npm advisory index](NPM_ADVISORY_INDEX.md) is missing or expired.
 
 ## Verification and release gates
 

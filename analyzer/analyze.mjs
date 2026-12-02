@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, lstatSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import semver from "semver";
+import { matchAdvisories } from "./advisory.mjs";
 
 const MAX_ENTRIES = 5_000;
 const MAX_FILE = 1024 ** 2;
@@ -205,11 +206,16 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
   let lock;
   try { lock = JSON.parse(files.get(file)?.toString() ?? "null"); } catch { /* reported below */ }
   if (lock?.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== "object"
-      || Array.isArray(lock.packages) || !Array.isArray(index?.records)) {
-    diagnostics.push({ path: file, line: null, kind: "advisory_unavailable", detail: "The npm advisory check needs a supported v3 lockfile and an available advisory index." });
+      || Array.isArray(lock.packages)) {
+    diagnostics.push({ path: file, line: null, kind: "lockfile_unsupported", detail: "A supported root npm v3 lockfile is required." });
+    return;
+  }
+  if (!(index?.source === "OSV" || Array.isArray(index?.records))) {
+    diagnostics.push({ path: file, line: null, kind: "advisory_unavailable", detail: "No fresh npm advisory index was available for this scan." });
     return;
   }
   const matches = new Map();
+  const uncertain = new Set();
   for (const [location, fact] of Object.entries(lock.packages)) {
     if (location === "") continue;
     const name = /(?:^|\/)node_modules\/((?:@[a-z\d_.-]+\/)?[a-z\d_.-]+)$/i.exec(location)?.[1];
@@ -220,22 +226,31 @@ function scanLockfile(repo, files, index, findings, diagnostics) {
       diagnostics.push({ path: file, line: null, kind: "unsupported_package", detail: location.slice(0, 220) });
       continue;
     }
-    for (const advisory of index.records) {
-      if (advisory.ecosystem !== "npm" || advisory.package !== name || !semver.satisfies(fact.version, advisory.range)) continue;
+    const matched = matchAdvisories(index, name, fact.version);
+    if (matched.uncertain) uncertain.add(name);
+    for (const advisory of matched.matches) {
       const key = name + ":" + advisory.id;
-      const match = matches.get(key) ?? { name, advisory, installs: [] };
-      match.installs.push(fact.version + " at " + location);
+      const match = matches.get(key) ?? { name, advisory, installs: new Set(), basis: new Set(), fixed: new Set() };
+      match.installs.add((fact.version + " at " + location).slice(0, 512));
+      match.basis.add(advisory.basis);
+      if (advisory.fixed) match.fixed.add(advisory.fixed);
       matches.set(key, match);
     }
   }
-  for (const { name, advisory, installs } of matches.values()) {
+  for (const name of uncertain) {
+    diagnostics.push({ path: file, line: null, kind: "advisory_range_unsupported", detail: name });
+  }
+  for (const { name, advisory, installs, basis, fixed } of matches.values()) {
     findings.push(finding(repo, RULES.advisory, [file, name, advisory.id], {
       title: "Known dependency advisory", category: "Dependencies", severity: advisory.severity, path: file,
       symbol: name, start: null, end: null,
-      evidence: [advisory.id + " · npm · " + index.revision, "Affected range: " + advisory.range,
-        "Fixed version: " + advisory.fixed, ...installs.sort().slice(0, 8)],
-      rationale: "The resolved version matches this synthetic advisory's affected range.",
-      remediation: "Update the dependency to the supplied fixed version or an unaffected version.",
+      evidence: [advisory.id + " · npm · " + (index.origin === "github-reviewed" ? "GitHub reviewed · " : "") + index.revision, ...[...basis].sort().slice(0, 3),
+        ...(fixed.size ? ["Published fixed releases: " + [...fixed].sort().slice(0, 2).join(", ").slice(0, 300)]
+          : ["A fixed release was not reported for this match."]), ...[...installs].sort().slice(0, 8)],
+      rationale: index.source === "OSV" ? "The installed version matches published npm advisory data from OSV."
+        : "The resolved version matches this synthetic advisory's affected range.",
+      remediation: fixed.size ? "Review the reported fixed releases and select a compatible unaffected version."
+        : "Review the upstream advisory and update to an unaffected release when available.",
       verification: "Rescan the lockfile with comparable advisory data and verify no affected install remains.",
     }));
   }

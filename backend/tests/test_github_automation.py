@@ -276,3 +276,18 @@ def test_quota_exhaustion_preserves_displayed_head(integration):
     finally:
         with db.tenant(WORKSPACE) as conn:
             conn.execute(setter, {"workspace": WORKSPACE, "count": original})
+
+def test_same_sha_is_rescanned_only_after_advisory_index_changes(integration, monkeypatch):
+    from devmind import github_queue
+
+    client, auth, _, worker_db, job_id = integration
+    mark_report(monkeypatch, worker_db, job_id, BASE, [])
+    revision = "osv-npm-v1-" + "1"*64
+    monkeypatch.setattr(github_queue, "freshly_selected", lambda: revision)
+    response = client.post("/github/scans", json={}, headers=auth)
+    assert response.status_code == 202
+    queued = response.json()
+    assert queued["id"] != job_id and not queued["reused"]
+    overview = client.get("/github", headers=auth).json()
+    assert overview["scan"]["advisory_revision"] == revision
+    assert client.post("/github/scans", json={}, headers=auth).json()["reused"]
