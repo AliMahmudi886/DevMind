@@ -1,0 +1,267 @@
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, lstatSync } from "node:fs";
+import path from "node:path";
+import ts from "typescript";
+import semver from "semver";
+
+const MAX_ENTRIES = 5_000;
+const MAX_FILE = 1024 ** 2;
+const MAX_BYTES = 100 * 1024 ** 2;
+const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+const EXCLUDED = new Set([".git", "node_modules", "dist", "coverage", ".next"]);
+const RULES = { size: "TS.FUNCTION_SIZE", cycle: "TS.IMPORT_CYCLE", advisory: "NPM.KNOWN_ADVISORY" };
+const sha = value => createHash("sha256").update(value).digest("hex");
+const isSource = file => EXTENSIONS.includes(path.posix.extname(file)) && !/\.d\.[cm]?ts$/.test(file);
+
+function readTree(root) {
+  const files = new Map(), excluded = [];
+  let entries = 0, bytes = 0;
+  function walk(directory, relative = "") {
+    for (const name of readdirSync(directory).sort()) {
+      if (++entries > MAX_ENTRIES || /[\\\x00-\x1f]/.test(name)) throw new Error("Source tree exceeds policy");
+      const file = relative + name;
+      const full = path.join(directory, name);
+      const stat = lstatSync(full);
+      if (EXCLUDED.has(name)) { excluded.push(file); continue; }
+      if (stat.isDirectory()) { walk(full, file + "/"); continue; }
+      if (!stat.isFile() || stat.size > MAX_FILE || (bytes += stat.size) > MAX_BYTES) {
+        throw new Error("Source file exceeds policy");
+      }
+      files.set(file, readFileSync(full));
+    }
+  }
+  if (!lstatSync(root).isDirectory()) throw new Error("Snapshot root is invalid");
+  walk(root);
+  return { files, excluded };
+}
+
+function finding(repo, rule, locator, values) {
+  return {
+    fingerprint: sha(JSON.stringify([repo, rule, 1, locator])),
+    rule, version: 1, confidence: "high",
+    ...values,
+  };
+}
+
+function line(source, offset) {
+  return source.getLineAndCharacterOfPosition(offset).line + 1;
+}
+
+function functionName(node) {
+  if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) {
+    return node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))
+      ? node.name.text : undefined;
+  }
+  if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && ts.isVariableDeclaration(node.parent)) {
+    return ts.isIdentifier(node.parent.name) ? node.parent.name.text : undefined;
+  }
+}
+
+function resolveRelative(file, spec, files) {
+  const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+  if (target.startsWith("../") || target === "..") return undefined;
+  const extensions = file.includes(".") && /\.[cm]?tsx?$/.test(file) ? EXTENSIONS : [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"];
+  const alternatives = /\.mjs$/.test(target) ? [target.replace(/\.mjs$/, ".mts")]
+    : /\.cjs$/.test(target) ? [target.replace(/\.cjs$/, ".cts")]
+    : /\.jsx?$/.test(target) ? [target.replace(/\.jsx?$/, ".ts"), target.replace(/\.jsx?$/, ".tsx")]
+    : [];
+  return [target, ...alternatives, ...extensions.map(ext => target + ext),
+    ...extensions.map(ext => path.posix.join(target, "index" + ext))].find(candidate => files.has(candidate));
+}
+
+function typeOnly(statement) {
+  if (statement.isTypeOnly || statement.importClause?.isTypeOnly) return true;
+  const bindings = statement.importClause?.namedBindings ?? statement.exportClause;
+  return !statement.importClause?.name && bindings?.elements?.length > 0
+    && bindings.elements.every(element => element.isTypeOnly);
+}
+
+function readAst(file, content, candidates, diagnostics, repo, findings, edges) {
+  const source = ts.createSourceFile(file, content.toString("utf8"), ts.ScriptTarget.Latest, true);
+  if (source.parseDiagnostics.length) {
+    for (const diagnostic of source.parseDiagnostics.slice(0, 10)) {
+      diagnostics.push({ path: file, line: line(source, diagnostic.start ?? 0), kind: "parse_error",
+        detail: ts.flattenDiagnosticMessageText(diagnostic.messageText, " ").slice(0, 220) });
+    }
+    return false;
+  }
+  const symbols = new Map();
+  function visit(node, scope = []) {
+    const name = functionName(node);
+    const container = (ts.isClassDeclaration(node) || ts.isModuleDeclaration(node)) && node.name?.text;
+    const next = name || container ? [...scope, name || container] : scope;
+    if (name) {
+      const symbol = next.join(".");
+      const start = line(source, node.getStart(source));
+      const end = line(source, node.getEnd() - 1);
+      const occurrences = symbols.get(symbol) ?? [];
+      occurrences.push({ start, end });
+      symbols.set(symbol, occurrences);
+    }
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+        || ts.isIdentifier(node.expression) && node.expression.text === "require")) {
+      diagnostics.push({ path: file, line: line(source, node.getStart(source)), kind: "unsupported_import",
+        detail: "Dynamic import or CommonJS call is outside the static graph." });
+    }
+    ts.forEachChild(node, child => visit(child, next));
+  }
+  visit(source);
+  for (const [symbol, occurrences] of symbols) {
+    if (occurrences.length > 1) {
+      diagnostics.push({ path: file, line: occurrences[0].start, kind: "ambiguous_symbol", detail: symbol });
+      continue;
+    }
+    const { start, end } = occurrences[0], span = end - start + 1;
+    if (span <= 60) continue;
+    findings.push(finding(repo, RULES.size, [file, symbol], {
+      title: "Large function", category: "Maintainability", severity: "medium", path: file, symbol, start, end,
+      evidence: [span + " physical lines, including blank lines and comments. Threshold: 60."],
+      rationale: "A long function can make separate changes harder to review.",
+      remediation: "Extract independently testable responsibilities into named functions.",
+      verification: "Run the scanner again and check that this symbol is at or below 60 lines.",
+    }));
+  }
+  for (const statement of source.statements) {
+    if (ts.isImportEqualsDeclaration(statement)) {
+      diagnostics.push({ path: file, line: line(source, statement.getStart(source)), kind: "unsupported_import",
+        detail: "TypeScript import assignments are outside the static graph." });
+    }
+    if ((!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement))
+        || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier) || typeOnly(statement)) continue;
+    const spec = statement.moduleSpecifier.text;
+    const anchor = line(source, statement.moduleSpecifier.getStart(source));
+    if (!spec.startsWith("./") && !spec.startsWith("../")) {
+      if (spec.startsWith("@/") || spec.startsWith("~/") || spec.startsWith("#") || spec.startsWith("/")) {
+        diagnostics.push({ path: file, line: anchor, kind: "unsupported_import", detail: spec.slice(0, 220) });
+      }
+      continue;
+    }
+    const target = resolveRelative(file, spec, candidates);
+    if (target) edges.push({ source: file, target, line: anchor });
+    else diagnostics.push({ path: file, line: anchor, kind: "unresolved_import", detail: spec.slice(0, 220) });
+  }
+  return true;
+}
+
+// Iterative traversal keeps the call stack bounded on long import chains.
+function addCycles(repo, nodes, edges, findings) {
+  const forward = new Map(nodes.map(node => [node, []]));
+  const reverse = new Map(nodes.map(node => [node, []]));
+  for (const edge of edges) {
+    forward.get(edge.source).push(edge);
+    reverse.get(edge.target).push(edge.source);
+  }
+  const visited = new Set(), finished = [];
+  for (const node of nodes) {
+    if (visited.has(node)) continue;
+    const stack = [[node, 0]];
+    visited.add(node);
+    while (stack.length) {
+      const frame = stack.at(-1), outgoing = forward.get(frame[0]);
+      if (frame[1] >= outgoing.length) { finished.push(frame[0]); stack.pop(); continue; }
+      const target = outgoing[frame[1]++].target;
+      if (!visited.has(target)) { visited.add(target); stack.push([target, 0]); }
+    }
+  }
+  const assigned = new Set();
+  for (const node of finished.reverse()) {
+    if (assigned.has(node)) continue;
+    const members = [], stack = [node];
+    assigned.add(node);
+    while (stack.length) {
+      const current = stack.pop();
+      members.push(current);
+      for (const parent of reverse.get(current)) if (!assigned.has(parent)) { assigned.add(parent); stack.push(parent); }
+    }
+    const root = members.sort()[0], memberSet = new Set(members);
+    const first = forward.get(root).find(edge => memberSet.has(edge.target));
+    if (!first) continue;
+    const queue = [first.target], previous = new Map([[first.target, null]]);
+    for (let cursor = 0; cursor < queue.length && !previous.has(root); cursor++) {
+      for (const edge of forward.get(queue[cursor])) {
+        if (memberSet.has(edge.target) && !previous.has(edge.target)) {
+          previous.set(edge.target, edge);
+          queue.push(edge.target);
+        }
+      }
+    }
+    const tail = [];
+    for (let at = root; previous.get(at); at = previous.get(at).source) tail.push(previous.get(at));
+    const witness = [first, ...tail.reverse()];
+    findings.push(finding(repo, RULES.cycle, members, {
+      title: "Static import cycle", category: "Architecture", severity: "medium", path: root,
+      symbol: null, start: first.line, end: first.line,
+      evidence: [members.length + " linked module(s).",
+        ...witness.slice(0, 10).map(edge => edge.source + ":" + edge.line + " → " + edge.target)],
+      rationale: "Circular references can couple module initialization and changes.",
+      remediation: "Move the shared contract to a dependency both modules can import independently.",
+      verification: "Verify all participating modules scan and the cycle no longer appears.",
+    }));
+  }
+}
+
+function scanLockfile(repo, files, index, findings, diagnostics) {
+  const file = "package-lock.json";
+  let lock;
+  try { lock = JSON.parse(files.get(file)?.toString() ?? "null"); } catch { /* reported below */ }
+  if (lock?.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== "object"
+      || Array.isArray(lock.packages) || !Array.isArray(index?.records)) {
+    diagnostics.push({ path: file, line: null, kind: "advisory_unavailable", detail: "Expected npm v3 lockfile and fixture advisory index." });
+    return;
+  }
+  const matches = new Map();
+  for (const [location, fact] of Object.entries(lock.packages)) {
+    if (location === "") continue;
+    const name = /(?:^|\/)node_modules\/((?:@[a-z\d_.-]+\/)?[a-z\d_.-]+)$/i.exec(location)?.[1];
+    const artifact = name?.split("/").at(-1);
+    const expected = "https://registry.npmjs.org/" + name + "/-/" + artifact + "-" + fact?.version + ".tgz";
+    if (!name || !semver.valid(fact?.version) || fact?.link || (fact?.name && fact.name !== name)
+        || fact?.resolved !== expected) {
+      diagnostics.push({ path: file, line: null, kind: "unsupported_package", detail: location.slice(0, 220) });
+      continue;
+    }
+    for (const advisory of index.records) {
+      if (advisory.ecosystem !== "npm" || advisory.package !== name || !semver.satisfies(fact.version, advisory.range)) continue;
+      const key = name + ":" + advisory.id;
+      const match = matches.get(key) ?? { name, advisory, installs: [] };
+      match.installs.push(fact.version + " at " + location);
+      matches.set(key, match);
+    }
+  }
+  for (const { name, advisory, installs } of matches.values()) {
+    findings.push(finding(repo, RULES.advisory, [file, name, advisory.id], {
+      title: "Known dependency advisory", category: "Dependencies", severity: advisory.severity, path: file,
+      symbol: name, start: null, end: null,
+      evidence: [advisory.id + " · npm · " + index.revision, "Affected range: " + advisory.range,
+        "Fixed version: " + advisory.fixed, ...installs.sort().slice(0, 8)],
+      rationale: "The resolved version matches this synthetic advisory's affected range.",
+      remediation: "Update the dependency to the supplied fixed version or an unaffected version.",
+      verification: "Rescan the lockfile with comparable advisory data and verify no affected install remains.",
+    }));
+  }
+}
+
+export function analyze(root, repo, index) {
+  const { files, excluded } = readTree(root);
+  const snapshot = sha(JSON.stringify([...files].sort(([a], [b]) => a.localeCompare(b, "en"))
+    .map(([file, bytes]) => [file, sha(bytes)])));
+  const candidates = new Set([...files.keys()].filter(isSource));
+  const diagnostics = [], findings = [], edges = [], nodes = [];
+  for (const file of candidates) {
+    if (readAst(file, files.get(file), candidates, diagnostics, repo, findings, edges)) nodes.push(file);
+  }
+  const parsed = new Set(nodes);
+  const validEdges = edges.filter(edge => parsed.has(edge.target));
+  addCycles(repo, nodes, validEdges, findings);
+  scanLockfile(repo, files, index, findings, diagnostics);
+  return {
+    snapshot, analyzer: "devmind-ast/1.0.0", compiler: ts.version,
+    advisory: index?.revision ?? "unavailable",
+    status: diagnostics.length ? "partial" : "complete",
+    coverage: { eligible: candidates.size, parsed: nodes.length, excluded: excluded.length,
+      excludedPaths: excluded.slice(0, 100), diagnosticsTotal: diagnostics.length },
+    diagnostics: diagnostics.slice(0, 100),
+    findings: findings.sort((a, b) => a.fingerprint.localeCompare(b.fingerprint, "en")),
+    graph: { nodes, edges: validEdges },
+  };
+}

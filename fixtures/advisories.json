@@ -1,0 +1,13 @@
+{
+  "revision": "synthetic-1",
+  "records": [
+    {
+      "id": "FIXTURE-001",
+      "ecosystem": "npm",
+      "package": "fixture-lib",
+      "range": ">=1.0.0 <1.2.1",
+      "fixed": "1.2.1",
+      "severity": "high"
+    }
+  ]
+}

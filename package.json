@@ -1,0 +1,21 @@
+{
+  "name": "devmind",
+  "private": true,
+  "workspaces": [
+    "web",
+    "analyzer"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test:analyzer": "node --test analyzer/test.mjs",
+    "benchmark:analyzer": "node analyzer/benchmark.mjs",
+    "typecheck": "npm run typecheck -w web",
+    "build": "npm run build -w web",
+    "test:ui": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2"
+  }
+}

@@ -1,0 +1,85 @@
+name: devmind
+x-backend: &backend
+  image: devmind-backend:local
+  build:
+    context: .
+    dockerfile: docker/backend.Dockerfile
+    args:
+      PYTHON_IMAGE: ${DEVMIND_PYTHON_IMAGE:-python:3.12-slim}
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: devmind
+      POSTGRES_USER: devmind_admin
+      POSTGRES_PASSWORD: demo-admin
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devmind_admin -d devmind"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *backend
+    command: ["python", "-m", "devmind.migrate"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://devmind_admin:demo-admin@db:5432/devmind
+    depends_on:
+      db: { condition: service_healthy }
+  spool-init:
+    image: node:22-alpine
+    network_mode: none
+    command: ["node", "-e", "const f = require('fs'); for (const dir of ['requests','results']) {const p = '/spool/' + dir; f.mkdirSync(p,{recursive:true}); f.chownSync(p,10001,10001); f.chmodSync(p,0o700)}"]
+    volumes: ["exchange:/spool"]
+  parser:
+    image: devmind-parser:local
+    build:
+      context: .
+      dockerfile: docker/analyzer.Dockerfile
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    init: true
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 48
+    volumes: ["exchange:/spool"]
+    depends_on:
+      spool-init: { condition: service_completed_successfully }
+  api:
+    <<: *backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://devmind_api:demo-api@db:5432/devmind
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  worker:
+    <<: *backend
+    command: ["python", "-m", "devmind.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://devmind_worker:demo-worker@db:5432/devmind
+    volumes: ["exchange:/spool"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      parser: { condition: service_started }
+  web:
+    image: devmind-web:local
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    ports:
+      - "127.0.0.1:${DEVMIND_PORT:-3000}:3000"
+    depends_on:
+      api: { condition: service_healthy }
+volumes:
+  pgdata:
+  exchange:
