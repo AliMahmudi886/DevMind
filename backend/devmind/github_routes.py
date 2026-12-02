@@ -3,7 +3,7 @@ import os
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 
@@ -12,6 +12,7 @@ from .scan_api import get_job, include_triage, member_can, require_json, write_t
 from .db import one, tenant
 from .github_provider import GitHubError, SLUG
 from .github_comparison import baseline_rows, deltas
+from .github_pr import annotate, inspect_pull
 from .github_queue import QueueUnavailable, observed_at, queue
 from .models import Contract, Fingerprint, TriageRequest
 
@@ -47,7 +48,10 @@ def problem(error):
 
 @router.get("/config")
 def config():
-    return {"enabled": ready()}
+    config = {"enabled": ready()}
+    if os.environ.get("DEVMIND_GITHUB_PR_CONTEXT") == "1":
+        config["pull_requests"] = config["enabled"]
+    return config
 
 @router.get("", dependencies=[Depends(owner)])
 def overview():
@@ -57,7 +61,8 @@ def overview():
         if not repo:
             return {"mode": "github", "connection": "disconnected", "scan": None}
         response = {"mode": "github", "connection": "connected" if repo["fresh"] else "unverified",
-                    "repository": repo["github_full_name"], "branch": repo["default_branch"], "scan": None}
+                    "repository": repo["github_full_name"], "branch": repo["default_branch"],
+                    "connection_epoch": repo["access_epoch"], "scan": None}
         if repo["fresh"] and repo["github_head"]:
             scope = {"workspace": WORKSPACE, "repo": repo["name"], "profile": PROFILE}
             job = get_job(conn, repo["access_epoch"], head=repo["github_head"], **scope)
@@ -181,3 +186,30 @@ def comparison(payload: SnapshotPair):
         ):
             return {"available": False, "reason": "The selected snapshot or GitHub connection changed."}
         return deltas(previous, current["report"])
+
+@router.get("/pulls/{number}", dependencies=[Depends(owner)])
+def pull_request(number: Annotated[int, Path(gt=0, le=2_147_483_647)]):
+    if os.environ.get("DEVMIND_GITHUB_PR_CONTEXT") != "1":
+        raise HTTPException(503, "Pull request context is disabled for this DevMind instance.")
+    with tenant(WORKSPACE) as conn:
+        member_can(conn, WORKSPACE, ACTOR, "read")
+        repo = gb.binding(conn)
+        if not repo or not repo["fresh"]:
+            raise HTTPException(403, "GitHub access could not be confirmed.")
+    try:
+        with gb.provider() as github:
+            token, _ = github.access(repo["github_installation"], repo["github_id"], repo["github_full_name"],
+                                     pull_requests=True)
+            result = inspect_pull(github, repo, token, number)
+    except GitHubError as error:
+        raise problem(error) from error
+    with tenant(WORKSPACE) as conn:
+        fresh = gb.binding(conn, lock=True)
+        if not fresh or not fresh["fresh"] or (fresh["name"], fresh["access_epoch"]) != (repo["name"], repo["access_epoch"]):
+            raise HTTPException(409, "The GitHub repository connection changed.")
+        if result["merge_base"] and (result["files"] or not result["issues"]):
+            scope = {"workspace": WORKSPACE, "repo": repo["name"], "profile": PROFILE}
+            previous = get_job(conn, repo["access_epoch"], head=result["merge_base"], **scope)
+            current = get_job(conn, repo["access_epoch"], head=result["head"], **scope)
+            annotate(result, previous["report"] if previous else None, current["report"] if current else None)
+    return result

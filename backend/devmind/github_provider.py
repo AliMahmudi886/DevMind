@@ -14,6 +14,7 @@ MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
 COMMIT = re.compile(r"[0-9a-f]{40}")
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?![.]{1,2}$)[A-Za-z0-9_.-]{1,100}")
 PERMISSIONS = {"metadata": "read", "contents": "read"}
+PR_PERMISSIONS = {**PERMISSIONS, "pull_requests": "read"}
 
 class GitHubError(Exception):
     def __init__(self, message, *, transient=False, revoked=False, retry_after=0):
@@ -102,7 +103,7 @@ class GitHub:
         if (str(data.get("app_id")) != self.app_id or data.get("id") != installation_id
                 or data.get("repository_selection") != "selected" or data.get("suspended_at") is not None
                 or data.get("target_type") not in {"User", "Organization"}
-                or data.get("permissions") != PERMISSIONS):
+                or data.get("permissions") not in (PERMISSIONS, PR_PERMISSIONS)):
             raise GitHubError("Use an active GitHub App installation with selected repositories and read-only access.",
                               revoked=True)
         return data
@@ -123,12 +124,12 @@ class GitHub:
                 break
         raise GitHubError("The requested repository was not found in the GitHub account's accessible installation.")
 
-    def token(self, installation_id, repository_id):
+    def token(self, installation_id, repository_id, permissions=PERMISSIONS):
         data = self.object(self.request("POST", f"/app/installations/{installation_id}/access_tokens",
                                         self.jwt(), payload={"repository_ids": [repository_id],
-                                                             "permissions": PERMISSIONS}, allowed=(201,)))
-        if data.get("permissions") != PERMISSIONS:
-            raise GitHubError("GitHub did not issue the required read-only permissions.", revoked=True)
+                                                             "permissions": permissions}, allowed=(201,)))
+        if data.get("permissions") != permissions:
+            raise GitHubError("GitHub did not issue the required read-only permissions.", revoked=permissions == PERMISSIONS)
         token = data.get("token")
         self.headers(token)
         listing = self.get("/installation/repositories?per_page=2", token)
@@ -138,9 +139,12 @@ class GitHub:
             raise GitHubError("The installation token could not be verified for exactly one repository.", revoked=True)
         return token
 
-    def access(self, installation_id, repository_id, full_name):
-        self.installation(installation_id)
-        token = self.token(installation_id, repository_id)
+    def access(self, installation_id, repository_id, full_name, *, pull_requests=False):
+        installation = self.installation(installation_id)
+        if pull_requests and installation.get("permissions") != PR_PERMISSIONS:
+            raise GitHubError("Approve Pull requests: Read for the selected GitHub App installation.")
+        permissions = PR_PERMISSIONS if pull_requests else PERMISSIONS
+        token = self.token(installation_id, repository_id, permissions)
         metadata = self.get("/repos/" + full_name, token)
         if (metadata.get("id") != repository_id or metadata.get("visibility") != "public"
                 or metadata.get("private") is not False
@@ -172,11 +176,19 @@ class GitHub:
     def ancestor(self, full_name, token, base, head):
         if not SLUG.fullmatch(full_name) or not COMMIT.fullmatch(base) or not COMMIT.fullmatch(head) or base == head:
             return False
-        data = self.get(f"/repos/{full_name}/compare/{base}...{head}?per_page=1", token)
+        data = self.compare_commits(full_name, token, base, head)
         base_commit = data.get("base_commit")
         merge_base = data.get("merge_base_commit")
         return (data.get("status") == "ahead" and isinstance(base_commit, dict) and isinstance(merge_base, dict)
                 and base_commit.get("sha") == merge_base.get("sha") == base)
+
+    def compare_commits(self, full_name, token, base, head):
+        if not SLUG.fullmatch(full_name) or not COMMIT.fullmatch(base) or not COMMIT.fullmatch(head):
+            raise GitHubError("GitHub did not provide two valid commit references.")
+        return self.get(f"/repos/{full_name}/compare/{base}...{head}?per_page=1", token)
+
+    def pull(self, full_name, token, number):
+        return self.get(f"/repos/{full_name}/pulls/{number}", token)
 
     def archive(self, full_name, token, sha, destination):
         if not SLUG.fullmatch(full_name) or not COMMIT.fullmatch(sha):

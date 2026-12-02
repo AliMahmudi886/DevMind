@@ -13,7 +13,7 @@ from sqlalchemy import text
 from devmind.api import app
 from devmind import github_binding as gb
 from devmind.db import tenant
-from devmind.github_provider import GitHub, GitHubError, PERMISSIONS
+from devmind.github_provider import GitHub, GitHubError, PERMISSIONS, PR_PERMISSIONS
 
 SHA = "a" * 40
 NAME = "octocat/example"
@@ -27,6 +27,8 @@ def test_github_app_pins_permissions_installation_repository_and_archive(tmp_pat
     archive = b"bounded synthetic archive stream"
     seen = []
     private = False
+    installed_permissions = PERMISSIONS
+    minted_permissions = PERMISSIONS
 
     def send(request):
         path = request.url.path
@@ -43,11 +45,11 @@ def test_github_app_pins_permissions_installation_repository_and_archive(tmp_pat
                                     hashes.SHA256())
             assert json.loads(decode(claims))["iss"] == "42"
         if path == "/app/installations/17":
-            return httpx.Response(200, json={"id": 17, "app_id": 42, "permissions": PERMISSIONS,
+            return httpx.Response(200, json={"id": 17, "app_id": 42, "permissions": installed_permissions,
                 "repository_selection": "selected", "suspended_at": None, "target_type": "User"})
         if path == "/app/installations/17/access_tokens":
-            assert json.loads(request.content) == {"permissions": PERMISSIONS, "repository_ids": [99]}
-            return httpx.Response(201, json={"token": "ghs_synthetic_token", "permissions": PERMISSIONS})
+            assert json.loads(request.content) == {"permissions": minted_permissions, "repository_ids": [99]}
+            return httpx.Response(201, json={"token": "ghs_synthetic_token", "permissions": minted_permissions})
         info = {"id": 99, "full_name": NAME, "private": private, "visibility": "private" if private else "public",
                 "default_branch": "release/main"}
         if path == "/user/installations/17/repositories":
@@ -71,7 +73,14 @@ def test_github_app_pins_permissions_installation_repository_and_archive(tmp_pat
         path = tmp_path / "sample.tar.gz"
         github.archive(NAME, "ghs_synthetic_token", SHA, path)
         assert path.read_bytes() == archive
+        with pytest.raises(GitHubError, match="Approve Pull requests"):
+            github.access(17, 99, NAME, pull_requests=True)
+        installed_permissions = PR_PERMISSIONS
+        assert github.access(17, 99, NAME)[1] == "release/main"
+        minted_permissions = PR_PERMISSIONS
+        assert github.access(17, 99, NAME, pull_requests=True)[1] == "release/main"
         private = True
+        installed_permissions = minted_permissions = PERMISSIONS
         with pytest.raises(GitHubError, match="public"):
             github.enroll(17, NAME, "ghu_synthetic_admin")
         with pytest.raises(GitHubError, match="public"):

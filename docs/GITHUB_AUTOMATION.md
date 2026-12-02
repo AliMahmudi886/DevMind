@@ -20,6 +20,6 @@ The page shows counts for new, recurring, resolved and unverified findings. A mi
 
 The automated suite exercises signature, payload size, duplicate delivery IDs and bodies, out-of-order pushes, missed-delivery poll recovery, stale access, selected repository boundaries, verified ancestry, diverged history, and partial comparisons. A live test still needs the operator-owned GitHub App installed on one authorized public repository and an approved HTTPS webhook path. Inspect test delivery history, trigger a small commit, check the exact SHA and compare it with an earlier scan, then remove repository access and confirm results stop displaying.
 
-This milestone covers roadmap D6 and D7. D8 read-only PR context requires its separate Pull requests read decision and implementation. Private repository ingestion remains outside the public sandbox.
+This milestone covers roadmap D6 and D7. See [read-only PR context](GITHUB_PULL_REQUESTS.md) for D8 and its separate Pull requests read approval. Private repository ingestion remains outside the public sandbox.
 
 [GitHub signature validation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) · [GitHub webhook event payloads](https://docs.github.com/en/webhooks/webhook-events-and-payloads) · [GitHub commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)

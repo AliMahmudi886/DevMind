@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import PullRequest from "./pull-request";
 import { labels, type Comparison, type Finding, type Overview, type Report, type Revision, type TriageState } from "./data";
 
-type View = "Findings" | "Import graph" | "Comparison" | "Coverage";
-const views: View[] = ["Findings", "Import graph", "Comparison", "Coverage"];
+type View = "Findings" | "Import graph" | "Comparison" | "Coverage" | "Pull request";
+const views: View[] = ["Findings", "Import graph", "Comparison", "Coverage", "Pull request"];
 const severityOrder = ["critical", "high", "medium", "low", "info", "unknown"];
 
 async function fetchApi(path: string, method: string, data?: object, ownerKey?: string) {
@@ -178,6 +179,7 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
   const [ownerKey, setOwnerKey] = useState("");
   const [draftKey, setDraftKey] = useState("");
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [pullEnabled, setPullEnabled] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const request = useRef(0);
   const callApi = useCallback((path: string, method = "GET", data?: object) =>
@@ -186,7 +188,8 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
   useEffect(() => {
     if (!githubMode) return;
     void fetch("/api/github/config", { cache: "no-store" }).then(response => response.json())
-      .then(data => setConfigured(data.enabled === true)).catch(() => setConfigured(false));
+      .then(data => { setConfigured(data.enabled === true); setPullEnabled(data.pull_requests === true); })
+      .catch(() => setConfigured(false));
   }, [githubMode]);
 
   const refresh = useCallback(async () => {
@@ -271,9 +274,9 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
       <aside className="sidebar">
         <p>Workspace</p><div className="workspace"><span aria-hidden="true">{githubMode ? "G" : "N"}</span><div><strong>{githubMode ? "GitHub" : "Northstar"}</strong><small>{githubMode ? "Public sandbox" : "Demo workspace"}</small></div></div>
         <p>Repository</p>
-        <nav aria-label="Repository sections">{views.map(item => <button key={item} type="button"
+        <nav aria-label="Repository sections">{views.filter(item => githubMode || item !== "Pull request").map(item => <button key={item} type="button"
           aria-current={view === item ? "page" : undefined} onClick={() => setView(item)}>
-          <span aria-hidden="true">{["≡", "⌘", "⇄", "◐"][views.indexOf(item)]}</span>{item}</button>)}</nav>
+          <span aria-hidden="true">{["≡", "⌘", "⇄", "◐", "↳"][views.indexOf(item)]}</span>{item}</button>)}</nav>
       </aside>
       <main id="main">
         {githubMode && !unlocked ? <section className="panel data-panel">
@@ -341,6 +344,8 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
           </section>
           {finding && report && <Evidence key={scan?.id + finding.fingerprint} finding={finding} snapshot={report.snapshot} githubRepository={githubMode ? overview?.repository : undefined} save={save} busy={saving} />}
         </div>}
+        {view === "Pull request" && overview?.connection === "connected" && <PullRequest
+          key={overview.repository + ":" + overview.connection_epoch} enabled={pullEnabled} load={number => callApi("/pulls/" + number)} />}
         {view === "Comparison" && (githubMode ? <GitHubCompare key={scan?.expected_snapshot ?? "missing"}
           head={scan?.expected_snapshot} candidates={overview?.baselines ?? []}
           compare={(baseline, head) => callApi("/comparison", "POST", { baseline, head })} />

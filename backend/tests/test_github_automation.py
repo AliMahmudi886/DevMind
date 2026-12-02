@@ -159,3 +159,36 @@ def test_comparison_versions_and_complete_snapshot_resolution():
     head = {**base, "snapshot": HEAD, "findings": []}
     assert deltas(base, head)["resolved"] == [{"title": "Gone", "path": "gone.ts"}]
     assert not deltas(base, {**head, "compiler": "changed"})["available"]
+
+def test_pr_endpoint_gates_permission_and_uses_selected_public_repo(integration, monkeypatch):
+    client, auth, fake, _, _ = integration
+    endpoint = "/github/pulls/42"
+    monkeypatch.delenv("DEVMIND_GITHUB_PR_CONTEXT", raising=False)
+    assert client.get(endpoint, headers=auth).status_code == 503
+    monkeypatch.setenv("DEVMIND_GITHUB_PR_CONTEXT", "1")
+    assert client.get("/github/config").json()["pull_requests"] is True
+    assert client.get(endpoint).status_code == 401
+    assert client.get("/github/pulls/0", headers=auth).status_code == 422
+
+    def pr_access(installation, repo_id, name, *, pull_requests):
+        assert (installation, repo_id, name, pull_requests) == (41, REPO_ID, NAME, True)
+        return "pr_token", "main"
+
+    def pr(name, token, number):
+        assert (name, token, number) == (NAME, "pr_token", 42)
+        return {"number": 42, "title": "Synthetic PR", "changed_files": 1,
+                "base": {"repo": {"id": REPO_ID}, "sha": BASE, "ref": "main"},
+                "head": {"repo": {"id": REPO_ID}, "sha": HEAD, "ref": "feature"}}
+
+    def diff(name, token, base, head):
+        assert (name, token, base, head) == (NAME, "pr_token", BASE, HEAD)
+        return {"status": "ahead", "base_commit": {"sha": BASE}, "merge_base_commit": {"sha": BASE},
+                "files": [{"filename": "src/example.ts", "status": "added"}]}
+
+    monkeypatch.setattr(fake, "access", pr_access)
+    monkeypatch.setattr(fake, "pull", pr, raising=False)
+    monkeypatch.setattr(fake, "compare_commits", diff, raising=False)
+    result = client.get(endpoint, headers=auth)
+    assert result.status_code == 200 and result.json()["files"][0]["head_status"] == "unscanned"
+    assert result.json()["comparison"]["available"] is False
+    assert client.get("/github", headers=auth).json()["scan"]["expected_snapshot"] == BASE
