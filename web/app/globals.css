@@ -174,3 +174,6 @@ select, textarea { border: 1px solid #41506a; border-radius: 7px; background: #1
 @media (max-width: 500px) {
   .top-right .avatar { display: none; }
 }
+
+.comparison-picker { padding: 14px 18px; margin-bottom: 12px; }
+.comparison-picker label { color: var(--muted); font-size: 13px; }

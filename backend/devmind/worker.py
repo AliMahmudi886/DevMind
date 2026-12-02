@@ -8,6 +8,7 @@ from sqlalchemy import text
 from . import github_binding as gb
 from .db import engine, one, tenant
 from .github_provider import GitHubError
+from .github_reconcile import reconcile
 from .models import Report
 from .settings import MAX_OUTPUT, PROFILE, REPO, SPOOL, WORKSPACE
 
@@ -110,21 +111,6 @@ def check_access(repo):
     with tenant(gb.GITHUB_WORKSPACE) as conn:
         return gb.refresh(conn, repo, branch)
 
-def reconcile():
-    if not gb.provider_config():
-        return
-    with tenant(gb.GITHUB_WORKSPACE) as conn:
-        repo = gb.binding(conn)
-    if not repo:
-        return
-    try:
-        check_access(repo)
-    except GitHubError as error:
-        if error.revoked:
-            with tenant(gb.GITHUB_WORKSPACE) as conn:
-                gb.revoke(conn, repo)
-        return error.retry_after
-
 def process_job(job):
     remote = job["revision"] == "github"
     workspace = gb.GITHUB_WORKSPACE if remote else WORKSPACE
@@ -173,11 +159,16 @@ def main():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    reconcile_at = 0
+    mailbox_at = periodic_at = 0
     while True:
         try:
-            if time.monotonic() >= reconcile_at:
-                reconcile_at = time.monotonic() + max(30, reconcile() or 0)
+            now = time.monotonic()
+            if now >= mailbox_at:
+                periodic = now >= periodic_at
+                delay = reconcile(periodic=periodic)
+                mailbox_at = time.monotonic() + max(5, delay)
+                if periodic:
+                    periodic_at = time.monotonic() + 30
             clean_spool()
             job = claim()
             if job:

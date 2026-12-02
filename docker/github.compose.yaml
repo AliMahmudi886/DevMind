@@ -3,6 +3,7 @@ services:
     environment:
       DEVMIND_GITHUB_APP_ID: ${DEVMIND_GITHUB_APP_ID:?Set the numeric GitHub App ID}
       DEVMIND_GITHUB_OWNER_KEY: ${DEVMIND_GITHUB_OWNER_KEY:?Set a high-entropy local owner key}
+      DEVMIND_GITHUB_WEBHOOK_SECRET: ${DEVMIND_GITHUB_WEBHOOK_SECRET:-}
       DEVMIND_GITHUB_KEY_FILE: /run/devmind/github-key.pem
     volumes:
       - type: bind
@@ -11,6 +12,7 @@ services:
         read_only: true
   worker:
     environment:
+      DEVMIND_GITHUB_AUTOMATION: ${DEVMIND_GITHUB_AUTOMATION:-0}
       DEVMIND_GITHUB_APP_ID: ${DEVMIND_GITHUB_APP_ID:?Set the numeric GitHub App ID}
       DEVMIND_GITHUB_KEY_FILE: /run/devmind/github-key.pem
     volumes:

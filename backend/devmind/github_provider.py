@@ -169,6 +169,15 @@ class GitHub:
             raise GitHubError("GitHub did not return a valid commit for the default branch.")
         return sha
 
+    def ancestor(self, full_name, token, base, head):
+        if not SLUG.fullmatch(full_name) or not COMMIT.fullmatch(base) or not COMMIT.fullmatch(head) or base == head:
+            return False
+        data = self.get(f"/repos/{full_name}/compare/{base}...{head}?per_page=1", token)
+        base_commit = data.get("base_commit")
+        merge_base = data.get("merge_base_commit")
+        return (data.get("status") == "ahead" and isinstance(base_commit, dict) and isinstance(merge_base, dict)
+                and base_commit.get("sha") == merge_base.get("sha") == base)
+
     def archive(self, full_name, token, sha, destination):
         if not SLUG.fullmatch(full_name) or not COMMIT.fullmatch(sha):
             raise GitHubError("Invalid repository snapshot.")

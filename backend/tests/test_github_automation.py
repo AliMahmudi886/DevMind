@@ -1,0 +1,161 @@
+from contextlib import contextmanager
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from devmind.api import app
+from devmind import db, github_binding as gb
+from devmind.github_comparison import deltas
+from devmind.github_provider import GitHubError
+from devmind.github_reconcile import reconcile
+
+BASE, HEAD = "b" * 40, "c" * 40
+NAME = "octocat/automation-sandbox"
+OWNER = "synthetic-owner-key-" + "0" * 40
+SECRET = "synthetic-delivery-key-" + "0" * 40
+WORKSPACE = gb.GITHUB_WORKSPACE
+REPO_ID = 687373
+
+class Provider:
+    head = BASE
+    revoked = False
+    lineage = True
+
+    def enroll(self, *_):
+        return REPO_ID, NAME, "main", BASE
+
+    def access(self, *_):
+        if self.revoked:
+            raise GitHubError("Access revoked.", revoked=True)
+        return "synthetic_token", "main"
+
+    def default_head(self, *_):
+        return self.head
+
+    def ancestor(self, name, token, base, head):
+        assert (name, token, base, head) == (NAME, "synthetic_token", BASE, HEAD)
+        return self.lineage
+
+@pytest.fixture
+def integration(monkeypatch):
+    fake = Provider()
+    monkeypatch.setenv("DEVMIND_GITHUB_OWNER_KEY", OWNER)
+    monkeypatch.setenv("DEVMIND_GITHUB_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("DEVMIND_GITHUB_AUTOMATION", "1")
+    monkeypatch.setattr(gb, "provider_config", lambda: ("42", Path("unused")))
+
+    @contextmanager
+    def provider():
+        yield fake
+
+    monkeypatch.setattr(gb, "provider", provider)
+    auth = {"Authorization": f"Bearer {OWNER}"}
+    url = make_url(os.environ["DATABASE_URL"]).set(username="devmind_worker", password="demo-worker")
+    worker_db = create_engine(url)
+    client = TestClient(app)
+    try:
+        enrollment = client.post("/github/connect", json={"repository": NAME, "installation_id": 41},
+            headers={**auth, "X-DevMind-GitHub-Proof": "synthetic"})
+        assert enrollment.status_code == 201, enrollment.text
+        yield client, auth, fake, worker_db, enrollment.json()["scan"]["id"]
+    finally:
+        client.post("/github/disconnect", json={}, headers=auth)
+        worker_db.dispose()
+
+def signature(body, event="push", delivery=None):
+    mac = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+    return {"x-hub-signature-256": f"sha256={mac}", "x-github-event": event,
+            "x-github-delivery": str(delivery or uuid4())}
+
+def push(after, repo=REPO_ID, ref="refs/heads/main"):
+    return json.dumps({"installation": {"id": 41}, "repository": {"id": repo},
+                       "after": after, "ref": ref, "deleted": False}).encode()
+
+def worker_tick(monkeypatch, worker_db, *, periodic=False):
+    with monkeypatch.context() as context:
+        context.setattr(db, "engine", worker_db)
+        return reconcile(periodic=periodic)
+
+def mark_report(monkeypatch, worker_db, job_id, sha, findings):
+    body = {"snapshot": sha, "analyzer": "ast", "compiler": "test", "advisory": "unavailable",
+            "status": "partial", "findings": findings}
+    with monkeypatch.context() as context:
+        context.setattr(db, "engine", worker_db)
+        with db.tenant(WORKSPACE) as conn:
+            conn.execute(text("""
+                UPDATE devmind.jobs SET status='partial',finished_at=now(),fence=NULL,lease_until=NULL
+                WHERE id=:job
+            """), {"job": job_id})
+            conn.execute(text("""
+                INSERT INTO devmind.scan_results(workspace_id,repository,job_id,snapshot,report)
+                SELECT workspace_id,repository,id,:snapshot,CAST(:report AS jsonb) FROM devmind.jobs WHERE id=:job
+            """), {"job": job_id, "snapshot": sha, "report": json.dumps(body)})
+
+def test_signed_delivery_dedup_out_of_order_recovery_and_revocation(integration, monkeypatch):
+    client, auth, fake, worker_db, _ = integration
+    endpoint = "/github/webhook"
+    body = push("e" * 40)
+    identity = signature(body)
+    assert client.post(endpoint, content=body + b"\n", headers=identity).status_code == 401
+    oversize = b"0" * (2 * 1024 * 1024 + 1)
+    assert client.post(endpoint, content=oversize, headers=signature(oversize)).status_code == 413
+    outsider = push(HEAD, repo=1)
+    assert client.post(endpoint, content=outsider, headers=signature(outsider)).json()["status"] == "ignored"
+    assert client.post(endpoint, content=body, headers=identity).json()["status"] == "accepted"
+    assert client.post(endpoint, content=body, headers=identity).json()["status"] == "duplicate"
+    assert client.post(endpoint, content=body, headers=signature(body)).json()["status"] == "duplicate"
+    assert worker_tick(monkeypatch, worker_db) == 0
+    assert client.get("/github", headers=auth).json()["scan"]["expected_snapshot"] == BASE
+    with db.tenant(WORKSPACE) as conn:
+        assert conn.execute(text("""
+            SELECT count(*) FROM devmind.github_deliveries d JOIN devmind.repositories r
+              ON (r.workspace_id,r.name,r.access_epoch)=(d.workspace_id,d.repository,d.access_epoch)
+            WHERE r.active AND d.event_kind='push' AND d.processed_at IS NOT NULL
+        """)).scalar_one() == 1
+
+    # A removal hides evidence before the worker gets another provider read. The
+    # provider still decides whether the notification reflects current access.
+    removal = b'{"installation":{"id":41},"action":"removed","repositories_removed":[{"id":687373}]}'
+    assert client.post(endpoint, content=removal, headers=signature(removal, "installation_repositories")).json()["status"] == "accepted"
+    assert client.get("/github", headers=auth).json()["connection"] == "unverified"
+    assert worker_tick(monkeypatch, worker_db) == 0
+    assert client.get("/github", headers=auth).json()["connection"] == "connected"
+    fake.revoked = True
+    worker_tick(monkeypatch, worker_db, periodic=True)
+    assert client.get("/github", headers=auth).json()["connection"] == "disconnected"
+
+def test_automatic_poll_and_comparison_never_resolve_from_partial(integration, monkeypatch):
+    client, auth, fake, worker_db, job_id = integration
+    item = {"fingerprint": "a" * 64, "title": "Large function", "path": "src/large.ts"}
+    mark_report(monkeypatch, worker_db, job_id, BASE, [item])
+    fake.head = HEAD
+    assert worker_tick(monkeypatch, worker_db, periodic=True) == 0
+    overview = client.get("/github", headers=auth).json()
+    assert overview["scan"]["expected_snapshot"] == HEAD
+    mark_report(monkeypatch, worker_db, overview["scan"]["id"], HEAD, [])
+    overview = client.get("/github", headers=auth).json()
+    assert [row["sha"] for row in overview["baselines"]] == [BASE]
+
+    pair = {"baseline": BASE, "head": HEAD}
+    fake.lineage = False
+    rejected = client.post("/github/comparison", headers=auth, json=pair).json()
+    assert not rejected["available"]
+    fake.lineage = True
+    comparison = client.post("/github/comparison", headers=auth, json=pair).json()
+    assert comparison["available"] and comparison["resolved"] == []
+    assert comparison["unverified"] == [{"title": "Large function", "path": "src/large.ts"}]
+
+def test_comparison_versions_and_complete_snapshot_resolution():
+    base = {"snapshot": BASE, "analyzer": "a", "compiler": "b", "advisory": "c", "status": "complete",
+            "findings": [{"fingerprint": "gone", "title": "Gone", "path": "gone.ts"}]}
+    head = {**base, "snapshot": HEAD, "findings": []}
+    assert deltas(base, head)["resolved"] == [{"title": "Gone", "path": "gone.ts"}]
+    assert not deltas(base, {**head, "compiler": "changed"})["available"]

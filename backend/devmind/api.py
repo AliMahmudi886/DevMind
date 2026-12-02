@@ -6,6 +6,7 @@ from sqlalchemy import text
 from .db import one, tenant
 from .models import Fingerprint, ScanRequest, TriageRequest
 from .github_routes import router as github_router
+from .github_webhook import router as github_webhooks
 from .scan_api import get_job, include_triage, member_can, require_json, write_triage
 from .settings import ACTOR, PROFILE, REPO, SNAPSHOTS, WORKSPACE
 
@@ -99,3 +100,4 @@ def update_triage(job_id: UUID, fingerprint: Fingerprint, payload: TriageRequest
         return write_triage(conn, WORKSPACE, REPO, PROFILE, ACTOR, epoch, job_id, fingerprint, payload)
 
 app.include_router(github_router)
+app.include_router(github_webhooks)

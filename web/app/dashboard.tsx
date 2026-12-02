@@ -135,6 +135,36 @@ function Coverage({ report }: { report: Report }) {
   </section>;
 }
 
+function GitHubCompare({ head, candidates, compare }: {
+  head?: string; candidates: NonNullable<Overview["baselines"]>;
+  compare: (baseline: string, head: string) => Promise<Comparison>;
+}) {
+  const [picked, setPicked] = useState("");
+  const [result, setResult] = useState<Comparison | null>(null);
+  const [loading, setLoading] = useState(false);
+  if (!head || !candidates.length) return <Compare comparison={null} />;
+  const baseline = candidates.some(item => item.sha === picked) ? picked : candidates[0].sha;
+  return <>
+    <div className="panel comparison-picker">
+      <form className="scan-form" onSubmit={async event => {
+        event.preventDefault(); setLoading(true); setResult(null);
+        try { setResult(await compare(baseline, head)); }
+        catch (error) { setResult({ available: false, reason: (error as Error).message }); }
+        finally { setLoading(false); }
+      }}>
+        <label htmlFor="github-baseline">Scanned baseline</label>
+        <select id="github-baseline" value={baseline} onChange={event => {
+          setPicked(event.target.value); setResult(null);
+        }} disabled={loading}>
+          {candidates.map(item => <option key={item.sha} value={item.sha}>{item.sha.slice(0, 12)}</option>)}
+        </select>
+        <button type="submit" className="small-button" disabled={loading}>{loading ? "Checking ancestry…" : "Compare snapshots"}</button>
+      </form>
+    </div>
+    {result && <Compare comparison={result} />}
+  </>;
+}
+
 export default function Dashboard({ githubMode = false }: { githubMode?: boolean }) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [view, setView] = useState<View>("Findings");
@@ -225,7 +255,6 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
     finally { setBusy(false); }
   }
 
-  const availableViews = githubMode ? views.filter(item => item !== "Comparison") : views;
   const unlocked = !githubMode || Boolean(ownerKey && overview);
   const scanLabel = githubMode ? (scan?.branch ?? overview?.branch ?? "Default branch")
     : scan?.revision && scan.revision !== "github" ? labels[scan.revision] : "Fixture analyzer";
@@ -242,7 +271,7 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
       <aside className="sidebar">
         <p>Workspace</p><div className="workspace"><span aria-hidden="true">{githubMode ? "G" : "N"}</span><div><strong>{githubMode ? "GitHub" : "Northstar"}</strong><small>{githubMode ? "Public sandbox" : "Demo workspace"}</small></div></div>
         <p>Repository</p>
-        <nav aria-label="Repository sections">{availableViews.map(item => <button key={item} type="button"
+        <nav aria-label="Repository sections">{views.map(item => <button key={item} type="button"
           aria-current={view === item ? "page" : undefined} onClick={() => setView(item)}>
           <span aria-hidden="true">{["≡", "⌘", "⇄", "◐"][views.indexOf(item)]}</span>{item}</button>)}</nav>
       </aside>
@@ -312,7 +341,10 @@ export default function Dashboard({ githubMode = false }: { githubMode?: boolean
           </section>
           {finding && report && <Evidence key={scan?.id + finding.fingerprint} finding={finding} snapshot={report.snapshot} githubRepository={githubMode ? overview?.repository : undefined} save={save} busy={saving} />}
         </div>}
-        {view === "Comparison" && <Compare comparison={overview?.comparison ?? null} />}
+        {view === "Comparison" && (githubMode ? <GitHubCompare key={scan?.expected_snapshot ?? "missing"}
+          head={scan?.expected_snapshot} candidates={overview?.baselines ?? []}
+          compare={(baseline, head) => callApi("/comparison", "POST", { baseline, head })} />
+          : <Compare comparison={overview?.comparison ?? null} />)}
         {view === "Import graph" && (report ? <Graph key={report.snapshot} report={report} /> :
           <div className="panel"><Empty title="No graph yet" text="Run a scan to map the fixture’s static imports." /></div>)}
         {view === "Coverage" && (report ? <Coverage report={report} /> :
