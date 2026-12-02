@@ -31,8 +31,10 @@ jobs:
           DATABASE_URL: postgresql+psycopg://devmind_api:demo-api@127.0.0.1:55433/devmind
           PYTHONPATH: backend
       - run: python ops/rehearse_recovery.py
-      - run: npx playwright install --with-deps chromium
+      - run: google-chrome --version
       - run: npm run test:ui
+        env:
+          DEVMIND_BROWSER_CHANNEL: chrome
       - if: failure()
         run: docker compose logs --no-color --tail=80
       - if: always()
